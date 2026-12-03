@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ma'ak — Clinic</title>
+  <link rel="icon" href="/patient/icons/icon-192.png">
+  <link rel="stylesheet" href="/shared.css">
+  <link rel="stylesheet" href="/clinic/clinic.css">
+  <script type="module" src="/clinic/clinic.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/day"><span class="mark">معك</span><span>Ma'ak</span></a>
+    <div id="roles"></div>
+    <div class="spacer"></div>
+    <div class="whoami" id="whoami"></div>
+  </header>
+  <div class="shell">
+    <nav class="side" aria-label="Clinic">
+      <a href="#/day" data-nav="day"><span class="ic" data-icon="calendar"></span>Day view</a>
+      <a href="#/patients" data-nav="patients"><span class="ic" data-icon="users"></span>Patients</a>
+      <a href="#/followups" data-nav="followups"><span class="ic" data-icon="phone"></span>Follow-up calls <span class="badge" id="fu-count" hidden></span></a>
+      <a href="#/redeem" data-nav="redeem"><span class="ic" data-icon="key"></span>Redeem a code</a>
+      <div class="side-foot">
+        <button class="btn ghost" id="btn-phone" type="button"><span class="ic" data-icon="qr"></span>Open patient app on a phone</button>
+        <button class="btn ghost" id="btn-reset" type="button"><span class="ic" data-icon="refresh"></span>Reset demo data</button>
+        <p class="tiny muted limitation">Prototype: no logins. The switcher above is how you change who you are.</p>
+      </div>
+    </nav>
+    <main id="main" tabindex="-1"></main>
+  </div>
+
+  <dialog id="dlg"></dialog>
+</body>
+</html>

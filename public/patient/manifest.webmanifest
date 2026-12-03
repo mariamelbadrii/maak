@@ -1,0 +1,17 @@
+{
+  "name": "Ma'ak — معك",
+  "short_name": "Ma'ak",
+  "description": "Your clinic record, follow-ups and access codes.",
+  "id": "/patient/",
+  "start_url": "/patient/",
+  "scope": "/patient/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f3ec",
+  "theme_color": "#0d5d59",
+  "icons": [
+    { "src": "/patient/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/patient/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/patient/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

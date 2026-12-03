@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d5d59">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Ma'ak">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Ma'ak — My record</title>
+  <link rel="manifest" href="/patient/manifest.webmanifest">
+  <link rel="icon" href="/patient/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/patient/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/shared.css">
+  <link rel="stylesheet" href="/patient/patient.css">
+  <script type="module" src="/patient/patient.js"></script>
+</head>
+<body>
+  <!-- Shown only on a wide (laptop) screen, outside the phone frame -->
+  <div class="desk-bar">
+    <a class="brand" href="/clinic/"><span class="mark">معك</span><span>Ma'ak</span></a>
+    <div id="roles"></div>
+    <span class="muted small">Patient app — phone view</span>
+  </div>
+
+  <div class="phone">
+    <div class="app">
+      <header class="app-head">
+        <div class="brand"><span class="mark">معك</span><span>Ma'ak</span></div>
+        <div class="spacer"></div>
+        <label class="who"><span class="sr-only">Signed in as (demo)</span><select id="who" aria-label="You are (demo)"></select></label>
+        <button class="btn ghost menu-btn" id="menu-btn" aria-label="Switch role">⋯</button>
+      </header>
+      <div class="offline" id="offline" hidden>Offline — showing your saved record.</div>
+      <main id="view" class="app-main" tabindex="-1"></main>
+      <nav class="tabs" aria-label="Sections">
+        <button data-tab="record" aria-current="page"><span data-icon="file"></span>My record</button>
+        <button data-tab="followups"><span data-icon="bell"></span>Follow-ups</button>
+        <button data-tab="access"><span data-icon="shield"></span>Access</button>
+      </nav>
+    </div>
+  </div>
+
+  <dialog id="dlg"></dialog>
+</body>
+</html>
