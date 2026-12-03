@@ -41,8 +41,13 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
   let db;
   if (url) {
     const { Pool } = require('pg');
+    // Hosted providers (Neon, Render, Supabase) put sslmode/channel_binding in the URL;
+    // drop them and set TLS here so every provider's string works as pasted.
+    const u = new URL(url.trim());
+    for (const k of ['sslmode', 'channel_binding', 'sslrootcert']) u.searchParams.delete(k);
+    const clean = u.toString();
     const pool = new Pool({
-      connectionString: url,
+      connectionString: clean,
       ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false },
       max: 5,
     });

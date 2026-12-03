@@ -85,22 +85,34 @@ The ER-diagram entities are `clinic`, `doctor`, `patient`, `appointment`, `visit
 | `access_log` | Which clinic opened a patient's record, when, and who |
 | `follow_up_call` | Ticks on the follow-up call list: when and by whom |
 
-## Deploy it (free, no keys to share)
+## Deploy it (free, no credit card)
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/mariamelbadrii/maak)
+The database goes on **Neon** and the app on **Render**. Both have free plans that don't need a card.
 
-1. Click the button above, and sign up for Render with your GitHub account.
-2. Render reads `render.yaml` and shows two things to create: the **maak** web service and the **maak-db** PostgreSQL database. Click **Apply** (or **Deploy Blueprint**).
-3. Wait a few minutes, until the service shows **Live**. Its address looks like `https://maak-xxxx.onrender.com`.
-4. Open that address. The first start loads the demo data by itself.
+**1. Database (Neon)**
+1. Go to [neon.tech](https://neon.tech) and sign up with GitHub. Create a project named `maak`; the default region is fine.
+2. On the project dashboard, click **Connect** and copy the connection string. It starts with `postgresql://`.
+
+**2. App (Render)**
+1. Go to [render.com](https://render.com) and sign up with GitHub.
+2. Click **New +**, then **Web Service**. Choose the `maak` repository.
+3. Fill in the form:
+   - **Build Command:** `npm ci`
+   - **Start Command:** `npm start`
+   - **Instance Type:** **Free**
+4. Under **Environment Variables**, add one variable:
+   - **Name:** `DATABASE_URL`
+   - **Value:** the string you copied from Neon
+5. Click **Deploy Web Service**. When it shows **Live**, open the address, which looks like `https://maak-xxxx.onrender.com`. The first start loads the demo data by itself.
 
 The links to give are that address followed by `/`, `/clinic/`, `/patient/`, `/api` and `/db`.
 
-Things to know about the free plan:
+Things to know about the free plans:
 
-- **Slow first load.** The free service sleeps after 15 minutes without visitors, so the first page after a pause takes about a minute to load. Open the site once before anyone tests it.
-- **The database expires.** Render's free database is deleted after about 30 days. Recreate it from the Render dashboard if you need it longer.
+- **Slow first load.** The free Render service sleeps after 15 minutes without visitors, so the first page after a pause takes about a minute to load. Open the site once before anyone tests it. Your data is kept: it lives in Neon.
 - **Reset button.** **Reset demo data** in the database explorer puts the demo data back.
+
+`render.yaml` is also included. It deploys the app and a Render database together, but Render asks for a card for that route.
 
 ## Run it on a laptop
 
