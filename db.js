@@ -43,7 +43,10 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
     const { Pool } = require('pg');
     // Hosted providers (Neon, Render, Supabase) put sslmode/channel_binding in the URL;
     // drop them and set TLS here so every provider's string works as pasted.
-    const u = new URL(url.trim());
+    // Accept the value however it was pasted: `psql 'postgresql://…'`, quotes, DATABASE_URL=…, spaces.
+    const found = String(url).match(/postgres(?:ql)?:\/\/[^\s'"]+/);
+    if (!found) throw new Error('DATABASE_URL does not contain a postgresql:// address. Paste the connection string from Neon.');
+    const u = new URL(found[0]);
     for (const k of ['sslmode', 'channel_binding', 'sslrootcert']) u.searchParams.delete(k);
     const clean = u.toString();
     const pool = new Pool({
