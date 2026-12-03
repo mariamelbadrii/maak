@@ -1,15 +1,23 @@
 // Shared helpers for the clinic and patient front ends. Plain ES module, no build step.
 
+// Each app keeps its own session: the clinic and patient apps can be signed in side by side.
+let TOKEN_KEY = 'maak.token';
+export function useSession(app) { TOKEN_KEY = `maak.token.${app}`; }
+export const session = {
+  get() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } },
+  set(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } },
+};
+
 export async function api(method, path, body) {
+  const headers = {};
+  if (body) headers['content-type'] = 'application/json';
+  const t = session.get();
+  if (t) headers.authorization = `Bearer ${t}`;
   let res;
   try {
-    res = await fetch(path, {
-      method,
-      headers: body ? { 'content-type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   } catch {
-    const e = new Error('Cannot reach the Ma’ak server.');
+    const e = new Error('Cannot reach the Ma\u2019ak server.');
     e.offline = true;
     throw e;
   }
@@ -17,6 +25,7 @@ export async function api(method, path, body) {
   if (!res.ok) {
     const e = new Error(data.error || `Request failed (${res.status})`);
     e.status = res.status; e.code = data.code; e.data = data;
+    if (res.status === 401 && data.code === 'auth') window.dispatchEvent(new CustomEvent('maak:signedout'));
     throw e;
   }
   if (res.headers.get('x-maak-offline')) data.__offline = true;
@@ -116,35 +125,18 @@ export const icon = {
   refresh: I('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>'),
   walk: I('<circle cx="13" cy="4" r="2"/><path d="m9 20 3-6 3 3v4M6 12l3-4 4 1 3 3h3"/>'),
   shield: I('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
+  logout: I('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'),
+  print: I('<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>'),
+  home: I('<path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>'),
   clock: I('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>'),
 };
 
-// ---- role switcher: Nile Family Clinic / Shams Cardiology Centre / Patient ----
-// No logins: this is how you change who you are (a stated prototype limitation).
 export const store = {
   get(k, d = null) { try { const v = localStorage.getItem('maak.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('maak.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 
-export function roleSwitcher(clinics, current) {
-  return html`<div class="seg role-seg" role="group" aria-label="Who are you?">
-    ${clinics.map((c) => html`<button type="button" data-role="clinic" data-clinic="${c.clinic_id}" aria-pressed="${current === 'clinic:' + c.clinic_id}">
-      <span class="dot" style="background:var(--${c.clinic_id === 1 ? 'nile' : 'shams'})"></span> ${c.name}</button>`)}
-    <button type="button" data-role="patient" aria-pressed="${current === 'patient'}">Patient</button>
-  </div>`;
-}
-
-export function bindRoleSwitcher(root) {
-  root.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-role]');
-    if (!b) return;
-    if (b.dataset.role === 'patient') {
-      const p = store.get('lastPatient');
-      location.href = '/patient/' + (p ? `?p=${p}` : '');
-    } else {
-      store.set('clinic', Number(b.dataset.clinic));
-      if (location.pathname.startsWith('/clinic')) window.dispatchEvent(new CustomEvent('maak:clinic'));
-      else location.href = '/clinic/' + (store.get('clinicRoute') || '');
-    }
-  });
+// Demo accounts, shown on the sign-in screens so anyone testing can get in.
+export async function demoAccounts() {
+  try { return await api('GET', '/api/demo-accounts'); } catch { return { staff: [], patients: [] }; }
 }

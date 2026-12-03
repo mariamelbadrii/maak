@@ -1,7 +1,7 @@
 {
   "name": "maak",
   "version": "1.0.0",
-  "description": "Ma'ak (معك) — clinic appointments and portable patient records for small outpatient clinics. University prototype.",
+  "description": "Ma'ak (معك) — clinic appointments and portable patient records for small outpatient clinics. A working web application: clinic app, patient app, REST API and PostgreSQL database.",
   "private": true,
   "main": "server.js",
   "scripts": {
@@ -14,9 +14,10 @@
   },
   "license": "UNLICENSED",
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@fontsource/ibm-plex-sans-arabic": "^5.3.0",
-    "better-sqlite3": "^13.2.0",
     "express": "^5.3.0",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4"
   }
 }

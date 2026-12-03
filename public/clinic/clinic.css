@@ -170,3 +170,30 @@ main { padding: 28px 36px 60px; min-width: 0; outline: none; }
 }
 .fu-table td.num, .fu-table td.due, .fu-table td.doc { white-space: nowrap; }
 .redeem-ok .name-ar, .chosen .name-ar { margin-left: 4px; }
+
+/* ---------- sign in ---------- */
+.login-page { min-height: 100vh; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; justify-content: center; padding: 8vh 16px 40px; }
+.login-page[hidden] { display: none; }
+.login-card { width: 400px; max-width: 100%; padding: 30px 32px; }
+.login-card .brand { margin-bottom: 22px; }
+.login-card h1 { font-size: 26px; margin-bottom: 4px; }
+.login-card form { margin-top: 20px; }
+.demo-card { width: 420px; max-width: 100%; padding: 24px 26px; }
+.demo-card h2 { font-size: 18px; margin-bottom: 4px; }
+.demo-group { margin-top: 16px; }
+.demo-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 10px 14px; margin-top: 8px;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; font: inherit; color: var(--ink); }
+.demo-btn:hover { border-color: var(--teal); background: var(--teal-soft); }
+.demo-btn .muted { font-size: 13px; }
+.user { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+[aria-disabled="true"].btn { opacity: .6; cursor: not-allowed; }
+
+/* ---------- cancel / pin / remaining ---------- */
+.warn { padding: 12px 14px; border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); border: 1px solid #dcb3aa; font-size: 15px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chip { padding: 8px 14px; border-radius: 999px; border: 1px solid #dcb3aa; background: var(--surface); color: var(--danger); cursor: pointer; font: inherit; font-size: 15px; }
+.chip:hover { background: var(--danger-soft); }
+.pin-box { display: flex; gap: 40px; padding: 18px 22px; border-radius: var(--radius); background: var(--teal-soft); border: 1px solid var(--teal-line); }
+.pin-box b { font-size: 20px; }
+.pin-box .pin { font-size: 32px; letter-spacing: .2em; color: var(--teal-ink); }
+.remaining { font-weight: 600; color: var(--teal-ink); background: var(--teal-soft); padding: 4px 12px; border-radius: 999px; }

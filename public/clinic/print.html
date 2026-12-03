@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prescription — Ma'ak</title>
+  <link rel="stylesheet" href="/shared.css">
+  <style>
+    body { background: #fff; }
+    .sheet { max-width: 760px; margin: 32px auto; padding: 36px 40px; border: 1px solid var(--line); border-radius: 12px; }
+    .hd { display: flex; justify-content: space-between; gap: 20px; border-bottom: 2px solid var(--teal); padding-bottom: 16px; margin-bottom: 20px; }
+    .hd h1 { font-size: 24px; }
+    .hd .doc { text-align: right; }
+    .pt { display: grid; grid-template-columns: repeat(3, auto); gap: 6px 28px; margin-bottom: 22px; font-size: 15px; justify-content: start; }
+    .pt span { color: var(--muted); font-size: 13px; display: block; }
+    .rx-sym { font-size: 34px; font-weight: 700; color: var(--teal-ink); margin-bottom: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 16px; }
+    th { text-align: left; font-size: 13px; color: var(--muted); font-weight: 600; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+    td { padding: 12px 6px; border-bottom: 1px solid var(--line); }
+    .ft { display: flex; justify-content: space-between; margin-top: 46px; font-size: 14px; color: var(--muted); }
+    .sig { border-top: 1px solid var(--ink); padding-top: 6px; width: 220px; text-align: center; color: var(--ink); }
+    .tools { max-width: 760px; margin: 20px auto 0; display: flex; gap: 10px; }
+    @media print { .tools { display: none; } .sheet { border: 0; margin: 0; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="tools"><button class="btn primary" onclick="window.print()">Print</button><button class="btn" onclick="window.close()">Close</button></div>
+  <div class="sheet" id="sheet"><p class="muted">Loading…</p></div>
+  <script type="module">
+    import { api, html, fmtDate, age, useSession } from '/shared.js';
+    useSession('clinic');
+    const id = Number(new URLSearchParams(location.search).get('visit'));
+    const sheet = document.getElementById('sheet');
+    try {
+      const v = await api('GET', `/api/clinic/visits/${id}/print`);
+      sheet.innerHTML = String(html`
+        <div class="hd"><div><h1>${v.clinic_name}</h1><div class="muted">${v.area}${v.clinic_phone ? ` · ${v.clinic_phone}` : ''}</div></div>
+          <div class="doc"><b>${v.doctor_name}</b><div class="muted">${v.specialty}</div></div></div>
+        <div class="pt">
+          <div><span>Patient</span><b>${v.patient_name}</b>${v.patient_name_ar ? html` <bdi dir="rtl">${v.patient_name_ar}</bdi>` : ''}</div>
+          <div><span>Age / sex</span>${v.date_of_birth ? `${age(v.date_of_birth)} y` : '—'} / ${v.sex || '—'}</div>
+          <div><span>Date</span>${fmtDate(v.visit_date)}</div>
+          ${v.diagnosis ? html`<div style="grid-column:1/-1"><span>Diagnosis</span><bdi dir="auto">${v.diagnosis}</bdi></div>` : ''}
+        </div>
+        <div class="rx-sym">℞</div>
+        <table><thead><tr><th>Drug</th><th>Dose</th><th>Frequency</th><th>Days</th></tr></thead>
+          <tbody>${v.prescriptions.map((r) => html`<tr><td dir="auto"><b>${r.drug}</b></td><td dir="auto">${r.dose || '—'}</td><td dir="auto">${r.frequency || '—'}</td><td>${r.days || '—'}</td></tr>`)}</tbody></table>
+        ${v.follow_up_due ? html`<p style="margin-top:18px">Follow-up: <b>${fmtDate(v.follow_up_due)}</b></p>` : ''}
+        <div class="ft"><div>Printed from Ma’ak</div><div class="sig">${v.doctor_name}</div></div>`);
+      document.title = `Prescription — ${v.patient_name} — ${v.visit_date}`;
+      setTimeout(() => window.print(), 300);
+    } catch (e) {
+      sheet.innerHTML = String(html`<h2>Cannot print</h2><p class="muted">${e.message}. Sign in to the clinic app first.</p>`);
+    }
+  </script>
+</body>
+</html>

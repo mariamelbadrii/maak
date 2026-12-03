@@ -19,8 +19,10 @@
 <body>
   <!-- Shown only on a wide (laptop) screen, outside the phone frame -->
   <div class="desk-bar">
-    <a class="brand" href="/clinic/"><span class="mark">معك</span><span>Ma'ak</span></a>
-    <div id="roles"></div>
+    <a class="brand" href="/"><span class="mark">معك</span><span>Ma'ak</span></a>
+    <a href="/clinic/">Clinic app</a>
+    <a href="/api">API</a>
+    <a href="/db">Database</a>
     <span class="muted small">Patient app — phone view</span>
   </div>
 
@@ -29,12 +31,12 @@
       <header class="app-head">
         <div class="brand"><span class="mark">معك</span><span>Ma'ak</span></div>
         <div class="spacer"></div>
-        <label class="who"><span class="sr-only">Signed in as (demo)</span><select id="who" aria-label="You are (demo)"></select></label>
-        <button class="btn ghost menu-btn" id="menu-btn" aria-label="Switch role">⋯</button>
+        <span class="who-name" id="who-name"></span>
+        <button class="btn ghost menu-btn" id="menu-btn" aria-label="Account" hidden>⋯</button>
       </header>
       <div class="offline" id="offline" hidden>Offline — showing your saved record.</div>
       <main id="view" class="app-main" tabindex="-1"></main>
-      <nav class="tabs" aria-label="Sections">
+      <nav class="tabs" id="tabs" aria-label="Sections" hidden>
         <button data-tab="record" aria-current="page"><span data-icon="file"></span>My record</button>
         <button data-tab="followups"><span data-icon="bell"></span>Follow-ups</button>
         <button data-tab="access"><span data-icon="shield"></span>Access</button>

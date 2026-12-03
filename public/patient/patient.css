@@ -63,7 +63,6 @@ body { background: var(--bg); }
   body { background: #e9e4d8; display: flex; flex-direction: column; align-items: center; overflow: hidden; }
   .desk-bar { display: flex; align-items: center; gap: 22px; width: 100%; padding: 12px 24px; background: rgba(246,243,236,.9); border-bottom: 1px solid var(--line); }
   .desk-bar .muted { margin-left: auto; }
-  .menu-btn { display: none; }
   .phone {
     margin: 20px auto; width: 400px; height: min(820px, calc(100vh - 110px)); border-radius: 40px; padding: 12px;
     background: #1d2526; box-shadow: 0 30px 70px rgba(27, 42, 44, .35), inset 0 0 0 2px #36403f;
@@ -71,3 +70,16 @@ body { background: var(--bg); }
   .phone .app { height: 100%; border-radius: 30px; overflow: hidden; }
   dialog { width: 360px; }
 }
+
+/* ---------- sign in / account ---------- */
+.p-login h1 { font-size: 26px; }
+.p-login form { margin-top: 8px; }
+.demo-pt { display: block; width: 100%; text-align: left; cursor: pointer; font: inherit; color: var(--ink); }
+.demo-pt:hover { border-color: var(--teal); }
+.demo-pt .name-ar { color: var(--teal-ink); }
+.who-name { font-weight: 600; font-size: 15px; }
+.log { padding: 4px 16px; }
+.log-row { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+.log-row:last-child { border-bottom: 0; }
+.desk-bar a { color: var(--ink-2); text-decoration: none; font-weight: 500; }
+.desk-bar a:hover { color: var(--teal); }

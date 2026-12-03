@@ -10,25 +10,32 @@
   <script type="module" src="/clinic/clinic.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="#/day"><span class="mark">معك</span><span>Ma'ak</span></a>
-    <div id="roles"></div>
-    <div class="spacer"></div>
-    <div class="whoami" id="whoami"></div>
-  </header>
-  <div class="shell">
-    <nav class="side" aria-label="Clinic">
-      <a href="#/day" data-nav="day"><span class="ic" data-icon="calendar"></span>Day view</a>
-      <a href="#/patients" data-nav="patients"><span class="ic" data-icon="users"></span>Patients</a>
-      <a href="#/followups" data-nav="followups"><span class="ic" data-icon="phone"></span>Follow-up calls <span class="badge" id="fu-count" hidden></span></a>
-      <a href="#/redeem" data-nav="redeem"><span class="ic" data-icon="key"></span>Redeem a code</a>
-      <div class="side-foot">
-        <button class="btn ghost" id="btn-phone" type="button"><span class="ic" data-icon="qr"></span>Open patient app on a phone</button>
-        <button class="btn ghost" id="btn-reset" type="button"><span class="ic" data-icon="refresh"></span>Reset demo data</button>
-        <p class="tiny muted limitation">Prototype: no logins. The switcher above is how you change who you are.</p>
-      </div>
-    </nav>
-    <main id="main" tabindex="-1"></main>
+  <!-- Sign-in screen -->
+  <div id="login" class="login-page" hidden></div>
+
+  <!-- The app, once signed in -->
+  <div id="app" hidden>
+    <header class="topbar">
+      <a class="brand" href="#/day"><span class="mark">معك</span><span>Ma'ak</span></a>
+      <div class="whoami" id="whoami"></div>
+      <div class="spacer"></div>
+      <div class="user" id="user"></div>
+      <button class="btn" id="btn-logout" type="button"><span class="ic" data-icon="logout"></span>Sign out</button>
+    </header>
+    <div class="shell">
+      <nav class="side" aria-label="Clinic">
+        <a href="#/day" data-nav="day"><span class="ic" data-icon="calendar"></span>Day view</a>
+        <a href="#/patients" data-nav="patients"><span class="ic" data-icon="users"></span>Patients</a>
+        <a href="#/followups" data-nav="followups"><span class="ic" data-icon="phone"></span>Follow-up calls <span class="badge" id="fu-count" hidden></span></a>
+        <a href="#/redeem" data-nav="redeem"><span class="ic" data-icon="key"></span>Redeem a code</a>
+        <div class="side-foot">
+          <button class="btn ghost" id="btn-phone" type="button"><span class="ic" data-icon="qr"></span>Patient app on a phone</button>
+          <a class="btn ghost" href="/patient/" target="_blank"><span class="ic" data-icon="file"></span>Open patient app</a>
+          <a class="btn ghost" href="/"><span class="ic" data-icon="home"></span>Ma'ak home</a>
+        </div>
+      </nav>
+      <main id="main" tabindex="-1"></main>
+    </div>
   </div>
 
   <dialog id="dlg"></dialog>

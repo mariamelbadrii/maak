@@ -1,5 +1,7 @@
 'use strict';
 // Local-time date helpers. Everything is stored as local clinic time strings.
+// Clinic time is Cairo unless the host says otherwise (Render runs in UTC).
+if (!process.env.TZ) process.env.TZ = 'Africa/Cairo';
 
 const pad = (n) => String(n).padStart(2, '0');
 
