@@ -40,6 +40,7 @@ const toMin = (s) => Number(s.slice(11, 13)) * 60 + Number(s.slice(14, 16));
 function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', true); // behind Render / Hugging Face: use the public https host for links and QR codes
   app.use(express.json({ limit: '200kb' }));
   const ROUTES = []; // for the /api index page
   const route = (method, p, roleNote, desc, ...handlers) => {
