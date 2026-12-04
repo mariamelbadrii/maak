@@ -2,424 +2,704 @@
 // Ma'ak server: REST API + the two front ends + a read-only database explorer.
 //
 //   /            landing page with links to everything
-//   /clinic/     clinic app (front desk + doctor), desktop
-//   /patient/    patient app, installable PWA
+//   /clinic/     clinic app (front desk + doctor), desktop-first
+//   /patient/    patient app, mobile-first installable PWA
 //   /api         back end (JSON); /api lists every endpoint
 //   /db          database explorer (examiner login, read-only)
 //
-// Who you are comes from your login session, never from the URL. What a clinic
-// may read is decided in SQL, in access.js.
+// Every signed-in request runs in ONE database transaction as the restricted role maak_app
+// with the user's id set (db.as). Row Level Security in schema.sql decides what is visible.
+// The checks in this file are a second line; the database is the first.
 
 require('./time'); // sets clinic time zone before anything reads the clock
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const express = require('express');
 const QRCode = require('qrcode');
 
 const dbm = require('./db');
-const { seed, STAFF, PATIENTS, STAFF_PASSWORD, PATIENT_PIN } = require('./seed');
-const access = require('./access');
+const { seed, STAFF, PATIENTS, PASSWORD } = require('./seed');
 const auth = require('./auth');
 const explorer = require('./explorer');
 const { ymd, stamp, addDays } = require('./time');
 
 const HAS_ARABIC = /[؀-ۿݐ-ݿ]/;
 const CANCEL_REASONS = ['Patient request', 'Patient did not attend', 'Doctor unavailable', 'Rescheduled', 'Clinic closed', 'Other'];
+const ROUTES = ['Oral', 'Sublingual', 'Inhaled', 'Topical', 'Eye drops', 'Ear drops', 'Nasal', 'Rectal', 'Subcutaneous', 'Intramuscular', 'Intravenous', 'Other'];
+const FU_STATUSES = ['open', 'no_answer', 'reached', 'declined', 'rebooked'];
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_MINUTES = 10;
 const REPO_URL = 'https://github.com/mariamelbadrii/maak';
 
 class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
 }
-const bad = (msg, extra) => new HttpError(400, msg, extra);
-const str = (v) => (v === undefined || v === null ? '' : String(v)).trim();
-const opt = (v) => str(v) || null;
-const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+const bad = (msg, ar, code) => new HttpError(400, msg, { ar, code });
+const str = (v, max = 4000) => (v === undefined || v === null ? '' : String(v)).trim().slice(0, max);
+const opt = (v, max) => str(v, max) || null;
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 const isStamp = (s) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(s);
 const toMin = (s) => Number(s.slice(11, 13)) * 60 + Number(s.slice(14, 16));
+const id = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+const tsLocal = (col) => `to_char(${col} AT TIME ZONE 'Africa/Cairo', 'YYYY-MM-DD HH24:MI')`;
+
+function newCode() {
+  let s = '';
+  for (let i = 0; i < 6; i++) s += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+  return s;
+}
 
 function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', true); // behind Render / Hugging Face: use the public https host for links and QR codes
+  app.set('trust proxy', true); // behind Vercel / Render: use the public https host for links and QR codes
   app.use(express.json({ limit: '200kb' }));
-  const ROUTES = []; // for the /api index page
-  const route = (method, p, roleNote, desc, ...handlers) => {
-    ROUTES.push({ method: method.toUpperCase(), path: p, role: roleNote, desc });
-    app[method](p, ...handlers);
-  };
+  app.use((req, res, next) => {
+    res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
+    if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
+    next();
+  });
 
-  // ---------------------------------------------------------------- session
+  // ---------------------------------------------------------------- routing with RLS
+  const INDEX = []; // for the /api index page
+  // who: 'public' | 'signed in' | array of roles.
+  // A handler gets (req, t) where t runs SQL as the signed-in user under Row Level Security.
+  function route(method, p, who, desc, handler) {
+    const label = Array.isArray(who) ? who.map((w) => (w === 'assistant' ? 'front desk' : w)).join(', ') : who;
+    INDEX.push({ method: method.toUpperCase(), path: p, who: label, desc });
+    app[method](p, async (req, res) => {
+      let out;
+      if (who === 'public') out = await handler(req, db);
+      else {
+        if (!req.user) throw new HttpError(401, 'Please sign in', { code: 'auth', ar: 'يرجى تسجيل الدخول' });
+        if (Array.isArray(who) && !who.includes(req.user.role)) {
+          throw new HttpError(403, 'Your account cannot do this', { code: 'role', ar: 'حسابك لا يملك هذه الصلاحية' });
+        }
+        out = await db.as(req.user.user_id, (t) => handler(req, t));
+      }
+      // A handler may RETURN an HttpError: the transaction commits (e.g. a failed code attempt is
+      // recorded for rate limiting) and the error is sent after.
+      if (out instanceof HttpError) throw out;
+      if (out && out.__status) res.status(out.__status).json(out.body);
+      else res.json(out === undefined ? { ok: true } : out);
+    });
+  }
+  const created = (body) => ({ __status: 201, body });
+  const STAFF_ROLES = ['assistant', 'doctor'];
+
   app.use('/api', async (req, res, next) => {
     const h = req.get('authorization') || '';
     req.token = h.startsWith('Bearer ') ? h.slice(7).trim() : null;
     req.user = await auth.userForToken(db, req.token);
     next();
   });
-  const need = (...roles) => (req, res, next) => {
-    if (!req.user) throw new HttpError(401, 'Please sign in', { code: 'auth' });
-    if (!roles.includes(req.user.role)) throw new HttpError(403, 'This account cannot do that', { code: 'role' });
-    next();
-  };
-  const staff = need('assistant', 'doctor');
-  const patientOnly = need('patient');
 
-  // ---------------------------------------------------------------- helpers
-  const getClinic = (id) => db.get('SELECT * FROM clinic WHERE clinic_id = @id', { id });
-  const getPatient = (id) => db.get('SELECT * FROM patient WHERE patient_id = @id', { id: Number(id) || 0 });
-
-  async function visiblePatient(clinicId, patientId) {
-    const p = await getPatient(patientId);
-    if (!p || !(await access.clinicCanSeePatient(db, clinicId, p.patient_id))) {
-      throw new HttpError(403, 'This clinic has no access to that patient', { code: 'no_access' });
-    }
+  // ---------------------------------------------------------------- helpers (all run as the user)
+  async function patientOr403(t, pid) {
+    const p = await t.get('SELECT * FROM patient WHERE patient_id = @p', { p: id(pid) });
+    if (!p) throw new HttpError(403, 'This clinic has no access to that patient', { code: 'no_access', ar: 'لا تملك هذه العيادة صلاحية الوصول إلى هذا المريض' });
     return p;
   }
-  async function doctorOf(clinicId, doctorId) {
-    const d = await db.get('SELECT * FROM doctor WHERE doctor_id = @d AND clinic_id = @c', { d: Number(doctorId) || 0, c: clinicId });
-    if (!d) throw bad('Choose a doctor from this clinic');
+  async function doctorOf(t, clinicId, doctorId) {
+    const d = await t.get('SELECT * FROM doctor WHERE doctor_id = @d AND clinic_id = @c', { d: id(doctorId), c: clinicId });
+    if (!d) throw bad('Choose a doctor from this clinic', 'اختر طبيبًا من هذه العيادة');
     return d;
   }
-  async function createPatient(t, clinicId, body) {
-    const name = str(body.name), phone = str(body.phone), dob = opt(body.date_of_birth), sex = opt(body.sex);
-    if (!name) throw bad('Name is required');
-    if (auth.digits(phone).length < 6) throw bad('Phone number looks too short');
-    if (dob && (!isDate(dob) || dob > ymd())) throw bad('Date of birth is not valid');
-    if (sex && !['F', 'M'].includes(sex)) throw bad('Sex must be F or M');
-    const r = await t.run(`INSERT INTO patient (name, name_ar, phone, date_of_birth, sex, home_clinic_id)
-                           VALUES (@name, @ar, @phone, @dob, @sex, @clinic) RETURNING *`,
-    { name, ar: HAS_ARABIC.test(name) ? name : null, phone, dob, sex, clinic: clinicId });
-    const patient = r.rows[0];
-    const pin = await auth.issuePatientPin(t, patient);
-    return { patient, pin };
-  }
-  // US-1.1: a slot that is taken cannot be booked again (cancelled ones free it).
-  async function clash(t, clinicId, doctorId, startsAt, duration, exceptId) {
+  // US-1.1: a doctor cannot be double-booked. The advisory lock makes two simultaneous
+  // bookings for the same doctor wait for each other, so the check below cannot race.
+  async function assertFree(t, doctor, startsAt, duration, exceptId) {
+    await t.run('SELECT pg_advisory_xact_lock(91, @d)', { d: doctor.doctor_id });
     const s1 = toMin(startsAt), e1 = s1 + duration;
     const rows = await t.all(`
-      SELECT a.starts_at, a.duration_min, p.name FROM appointment a JOIN patient p ON p.patient_id = a.patient_id
-      WHERE a.clinic_id = @c AND a.doctor_id = @d AND substr(a.starts_at, 1, 10) = @day
-        AND a.status <> 'cancelled' AND a.appointment_id <> @x`,
-    { c: clinicId, d: doctorId, day: startsAt.slice(0, 10), x: exceptId || 0 });
-    return rows.find((a) => { const s2 = toMin(a.starts_at); return s1 < s2 + a.duration_min && s2 < e1; });
+      SELECT a.appointment_id, a.starts_at, a.duration_min, p.name FROM appointment a LEFT JOIN patient p ON p.patient_id = a.patient_id
+      WHERE a.doctor_id = @d AND substr(a.starts_at, 1, 10) = @day AND a.status IN ('booked', 'checked_in')
+        AND a.appointment_id <> @x`, { d: doctor.doctor_id, day: startsAt.slice(0, 10), x: exceptId || 0 });
+    const hit = rows.find((a) => { const s2 = toMin(a.starts_at); return s1 < s2 + a.duration_min && s2 < e1; });
+    if (hit) {
+      throw new HttpError(409, `That time is taken: ${doctor.name} has ${hit.name || 'a patient'} at ${hit.starts_at.slice(11)}`,
+        { code: 'taken', ar: `هذا الموعد محجوز: لدى ${doctor.name_ar || doctor.name} مريض في ${hit.starts_at.slice(11)}` });
+    }
+  }
+  function readPatientFields(b) {
+    const name = str(b.name, 120);
+    const phone = str(b.phone, 30);
+    const email = str(b.email, 160).toLowerCase() || null;
+    const dob = opt(b.date_of_birth, 10);
+    const sex = opt(b.sex, 1);
+    if (name.length < 2) throw bad('Enter the patient’s full name', 'أدخل الاسم الكامل للمريض');
+    if (phone.replace(/\D/g, '').length < 8) throw bad('Enter a phone number with at least 8 digits', 'أدخل رقم هاتف من 8 أرقام على الأقل');
+    if (email && !auth.EMAIL.test(email)) throw bad('That email address is not valid', 'البريد الإلكتروني غير صحيح');
+    if (dob && (!isDate(dob) || dob > ymd())) throw bad('Date of birth is not valid', 'تاريخ الميلاد غير صحيح');
+    if (sex && !['F', 'M'].includes(sex)) throw bad('Sex must be female or male', 'اختر أنثى أو ذكر');
+    const nameAr = opt(b.name_ar, 120) || (HAS_ARABIC.test(name) ? name : null);
+    return { name, name_ar: nameAr, phone, email, dob, sex };
+  }
+  async function saveProfile(t, pid, b, who) {
+    const f = {
+      a: opt(b.allergies, 1000), c: opt(b.chronic_conditions, 1000), m: opt(b.current_medications, 2000), h: opt(b.medical_history, 4000),
+    };
+    await t.run(`INSERT INTO patient_profile (patient_id, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
+                 VALUES (@p, @a, @c, @m, @h, @at, @by)
+                 ON CONFLICT (patient_id) DO UPDATE SET allergies = EXCLUDED.allergies, chronic_conditions = EXCLUDED.chronic_conditions,
+                   current_medications = EXCLUDED.current_medications, medical_history = EXCLUDED.medical_history,
+                   updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`, { p: pid, ...f, at: stamp(), by: who });
+  }
+  async function issueLogin(t, patient, email) {
+    const password = auth.newPassword();
+    const r = await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r',
+      { p: patient.patient_id, e: email, h: auth.hashPassword(password), n: patient.name });
+    if (r.r === 'email_taken') throw new HttpError(409, 'Another account already uses that email', { code: 'email_taken', ar: 'هذا البريد مستخدم لحساب آخر' });
+    if (r.r !== 'ok') throw new HttpError(403, 'Not allowed', { code: 'no_access' });
+    return { email, password };
+  }
+
+  // Visits as the current user may see them. RLS removes what they may not see.
+  async function visitsFor(t, where, params) {
+    const visits = await t.all(`
+      SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
+             d.name AS doctor_name, d.name_ar AS doctor_name_ar, d.specialty AS doctor_specialty,
+             vc.complaint, vc.examination, vc.diagnosis, vc.treatment_plan, pn.note AS private_note,
+             (vc.visit_id IS NOT NULL) AS has_clinical
+      FROM visit v JOIN clinic c ON c.clinic_id = v.clinic_id JOIN doctor d ON d.doctor_id = v.doctor_id
+      LEFT JOIN visit_clinical vc ON vc.visit_id = v.visit_id
+      LEFT JOIN visit_private_note pn ON pn.visit_id = v.visit_id
+      WHERE ${where} ORDER BY v.visit_date DESC, v.visit_id DESC`, params);
+    if (!visits.length) return visits;
+    const rx = await t.all(`SELECT * FROM prescription WHERE visit_id = ANY(@ids::int[]) ORDER BY prescription_id`,
+      { ids: `{${visits.map((v) => v.visit_id).join(',')}}` });
+    for (const v of visits) v.prescriptions = rx.filter((r) => r.visit_id === v.visit_id);
+    return visits;
   }
 
   // ================================================================ PUBLIC
-  route('get', '/api/health', 'public', 'Liveness check and database engine.', async (req, res) => {
-    await db.get('SELECT 1 AS ok');
-    res.json({ ok: true, engine: db.engine, time: stamp() });
+  route('get', '/api/health', 'public', 'Liveness check and database engine.', async (req, d) => {
+    await d.get('SELECT 1 AS ok');
+    return { ok: true, engine: d.engine, schema: dbm.SCHEMA_VERSION, time: stamp() };
   });
 
-  route('get', '/api/demo-accounts', 'public', 'Demo logins shown on the sign-in pages.', async (req, res) => {
-    if (!demo) return res.json({ staff: [], patients: [] });
-    const clinics = await db.all('SELECT clinic_id, name FROM clinic');
-    const cname = (id) => clinics.find((c) => c.clinic_id === id)?.name || '';
-    const staffRows = await db.all(`SELECT username, role, display_name, clinic_id FROM user_account WHERE role IN ('assistant','doctor') ORDER BY clinic_id, role, username`);
-    const pats = await db.all(`SELECT p.patient_id, p.name, p.name_ar, p.phone FROM patient p
-                               JOIN user_account u ON u.patient_id = p.patient_id ORDER BY p.patient_id LIMIT 12`);
-    res.json({
-      password: STAFF_PASSWORD, pin: PATIENT_PIN,
-      staff: staffRows.map((u) => ({ ...u, clinic_name: cname(u.clinic_id) })),
-      patients: pats.filter((p) => p.patient_id <= PATIENTS.length),
-    });
+  route('get', '/api/demo-accounts', 'public', 'The fictional demo accounts, shown on the sign-in pages.', async () => {
+    if (!demo) return { staff: [], patients: [] };
+    const clinicName = (c) => (c === 1 ? 'Nile Family Clinic' : 'Shams Cardiology Centre');
+    return {
+      password: PASSWORD,
+      staff: STAFF.filter((s) => s[1] !== 'examiner').map(([email, role, name, clinic]) => ({ email, role, display_name: name, clinic_name: clinicName(clinic) })),
+      patients: PATIENTS.map(([, name, ar, , email]) => ({ email, name, name_ar: ar })),
+    };
   });
 
-  route('post', '/api/auth/login', 'public', 'Sign in. Staff: {username, password}. Patient: {phone, pin}. Returns a bearer token.', async (req, res) => {
+  route('post', '/api/auth/login', 'public', 'Sign in with {email, password}. Returns a bearer token.', async (req) => {
     const b = req.body || {};
-    const user = b.phone !== undefined ? await auth.loginPatient(db, b.phone, b.pin) : await auth.loginStaff(db, b.username, b.password);
+    const user = await auth.login(db, b.email, b.password);
     if (!user || user.role === 'examiner') {
-      throw new HttpError(401, b.phone !== undefined ? 'Phone number or PIN is wrong' : 'Username or password is wrong', { code: 'bad_login' });
+      throw new HttpError(401, 'The email or password is not correct', { code: 'bad_login', ar: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
+    }
+    if (b.app === 'patient' && user.role !== 'patient') {
+      throw new HttpError(403, 'This is a clinic account. Use the clinic app.', { code: 'wrong_app', ar: 'هذا حساب عيادة. استخدم تطبيق العيادة.' });
+    }
+    if (b.app === 'clinic' && user.role === 'patient') {
+      throw new HttpError(403, 'This is a patient account. Use the patient app.', { code: 'wrong_app', ar: 'هذا حساب مريض. استخدم تطبيق المريض.' });
     }
     const token = await auth.createSession(db, user.user_id);
-    res.json({ token, user: { role: user.role, display_name: user.display_name } });
+    return { token, user: { role: user.role, display_name: user.display_name } };
   });
 
-  route('post', '/api/auth/logout', 'signed in', 'End this session.', async (req, res) => {
-    if (req.token) await db.run('DELETE FROM user_session WHERE token = @t', { t: req.token });
-    res.json({ ok: true });
+  route('post', '/api/auth/logout', 'public', 'End this session (the bearer token stops working).', async (req) => {
+    await auth.endSession(db, req.token);
   });
 
-  route('get', '/api/auth/me', 'signed in', 'Who am I: user, and my clinic (with doctors) or my patient record header.', async (req, res) => {
-    if (!req.user) throw new HttpError(401, 'Please sign in', { code: 'auth' });
-    const u = req.user;
-    const out = { user: u };
-    if (u.clinic_id) {
-      out.clinic = await getClinic(u.clinic_id);
-      out.clinic.doctors = await db.all('SELECT * FROM doctor WHERE clinic_id = @c ORDER BY doctor_id', { c: u.clinic_id });
+  route('get', '/api/auth/me', 'signed in', 'Who am I: my account, and my clinic (with its doctors) or my patient record header.', async (req, t) => {
+    const out = { user: req.user };
+    if (req.user.clinic_id) {
+      out.clinic = await t.get('SELECT * FROM clinic WHERE clinic_id = @c', { c: req.user.clinic_id });
+      out.clinic.doctors = await t.all('SELECT * FROM doctor WHERE clinic_id = @c ORDER BY doctor_id', { c: req.user.clinic_id });
     }
-    if (u.patient_id) out.patient = await getPatient(u.patient_id);
-    res.json(out);
+    if (req.user.patient_id) out.patient = await t.get('SELECT * FROM patient WHERE patient_id = @p', { p: req.user.patient_id });
+    out.lists = { cancel_reasons: CANCEL_REASONS, routes: ROUTES };
+    return out;
   });
 
-  // ================================================================ CLINIC
-  route('get', '/api/clinic/appointments', 'clinic staff', 'Day view: appointments of my clinic on ?date=YYYY-MM-DD, cancelled ones included.', staff, async (req, res) => {
+  // ================================================================ CLINIC — appointments
+  route('get', '/api/clinic/appointments', STAFF_ROLES, 'Daily schedule of my clinic on ?date=YYYY-MM-DD (cancelled ones included).', async (req, t) => {
     const date = isDate(str(req.query.date)) ? str(req.query.date) : ymd();
-    res.json(await db.all(`
-      SELECT a.*, p.name AS patient_name, p.name_ar AS patient_name_ar, p.phone AS patient_phone
-      FROM appointment a JOIN patient p ON p.patient_id = a.patient_id
+    return t.all(`
+      SELECT a.*, p.name AS patient_name, p.name_ar AS patient_name_ar, p.phone AS patient_phone, p.mrn,
+             d.name AS doctor_name, d.name_ar AS doctor_name_ar
+      FROM appointment a JOIN patient p ON p.patient_id = a.patient_id JOIN doctor d ON d.doctor_id = a.doctor_id
       WHERE a.clinic_id = @c AND substr(a.starts_at, 1, 10) = @date
-      ORDER BY a.starts_at, a.appointment_id`, { c: req.user.clinic_id, date }));
+      ORDER BY a.starts_at, a.appointment_id`, { c: req.user.clinic_id, date });
   });
 
-  route('post', '/api/clinic/appointments', 'clinic staff', 'Book (or add a walk-in). Accepts patient_id, or new_patient {name, phone, date_of_birth, sex}.', staff, async (req, res) => {
+  route('post', '/api/clinic/appointments', STAFF_ROLES, 'Book an appointment or add a walk-in ({walk_in:true}). Accepts patient_id, or new_patient {name, phone, …}.', async (req, t) => {
     const c = req.user.clinic_id;
     const b = req.body || {};
-    const startsAt = str(b.starts_at);
+    const walkIn = b.walk_in === true;
     const duration = Number(b.duration_min) || 15;
-    const status = b.status === 'walk_in' ? 'walk_in' : 'booked';
-    if (!isStamp(startsAt)) throw bad('Choose a date and time');
-    if (duration < 5 || duration > 240) throw bad('Duration must be between 5 and 240 minutes');
-    const doc = await doctorOf(c, b.doctor_id);
-    const known = b.new_patient ? null : await visiblePatient(c, b.patient_id);
-    const out = await db.tx(async (t) => {
-      const taken = await clash(t, c, doc.doctor_id, startsAt, duration);
-      if (taken) throw new HttpError(409, `That slot is taken: ${doc.name} has ${taken.name} at ${taken.starts_at.slice(11)}`, { code: 'taken' });
-      let patient, pin = null;
-      if (b.new_patient) ({ patient, pin } = await createPatient(t, c, b.new_patient));
-      else patient = known;
-      const r = await t.run(`INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, status)
-                             VALUES (@p, @d, @c, @s, @dur, @reason, @status) RETURNING *`,
-      { p: patient.patient_id, d: doc.doctor_id, c, s: startsAt, dur: duration, reason: opt(b.reason), status });
-      return { appointment: r.rows[0], patient, pin };
-    });
-    res.status(201).json(out);
+    let startsAt = str(b.starts_at);
+    if (walkIn && !startsAt) startsAt = stamp();
+    if (!isStamp(startsAt)) throw bad('Choose a date and time', 'اختر التاريخ والوقت');
+    if (duration < 5 || duration > 240) throw bad('Duration must be between 5 and 240 minutes', 'المدة بين 5 و240 دقيقة');
+    if (!walkIn && startsAt < `${ymd()} 00:00`) throw bad('That date has passed', 'هذا التاريخ قد مضى');
+    const doc = await doctorOf(t, c, b.doctor_id);
+    // Walk-ins join the queue now; they are not held to a free slot.
+    if (!walkIn) await assertFree(t, doc, startsAt, duration);
+    let patient, login = null;
+    if (b.new_patient) {
+      const f = readPatientFields(b.new_patient);
+      patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
+                             VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @c, @at) RETURNING *`, { ...f, c, at: stamp() });
+      if (f.email) login = await issueLogin(t, patient, f.email);
+    } else {
+      patient = await patientOr403(t, b.patient_id);
+    }
+    const appointment = await t.get(`
+      INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, status, is_walk_in, checked_in_at, created_by)
+      VALUES (@p, @d, @c, @s, @dur, @reason, @status, @walk, @cin, @by) RETURNING *`,
+    { p: patient.patient_id, d: doc.doctor_id, c, s: startsAt, dur: duration, reason: opt(b.reason, 200),
+      status: walkIn ? 'checked_in' : 'booked', walk: walkIn, cin: walkIn ? stamp() : null, by: req.user.display_name });
+    return created({ appointment, patient, login });
   });
 
-  route('patch', '/api/clinic/appointments/:id', 'clinic staff', 'Reschedule, change status, or cancel (cancel needs cancel_reason).', staff, async (req, res) => {
-    const c = req.user.clinic_id;
-    const a = await db.get('SELECT * FROM appointment WHERE appointment_id = @id AND clinic_id = @c', { id: Number(req.params.id) || 0, c });
-    if (!a) throw new HttpError(404, 'Appointment not found');
+  route('patch', '/api/clinic/appointments/:id', STAFF_ROLES, 'Reschedule: change doctor, date, time, duration or reason.', async (req, t) => {
+    const a = await t.get('SELECT * FROM appointment WHERE appointment_id = @id', { id: id(req.params.id) });
+    if (!a) throw new HttpError(404, 'Appointment not found', { ar: 'الموعد غير موجود' });
+    if (!['booked', 'checked_in'].includes(a.status)) throw bad('Only an open appointment can be changed', 'لا يمكن تعديل إلا الموعد المفتوح');
     const b = req.body || {};
     const next = {
       starts_at: b.starts_at !== undefined ? str(b.starts_at) : a.starts_at,
-      doctor_id: b.doctor_id !== undefined ? (await doctorOf(c, b.doctor_id)).doctor_id : a.doctor_id,
+      doctor_id: b.doctor_id !== undefined ? id(b.doctor_id) : a.doctor_id,
       duration_min: b.duration_min !== undefined ? Number(b.duration_min) : a.duration_min,
-      reason: b.reason !== undefined ? opt(b.reason) : a.reason,
-      status: b.status !== undefined ? str(b.status) : a.status,
-      cancel_reason: a.cancel_reason, cancelled_by: a.cancelled_by, cancelled_at: a.cancelled_at,
+      reason: b.reason !== undefined ? opt(b.reason, 200) : a.reason,
     };
-    if (!isStamp(next.starts_at)) throw bad('Choose a date and time');
-    if (!['booked', 'cancelled', 'completed', 'walk_in'].includes(next.status)) throw bad('Unknown status');
-    if (!(next.duration_min >= 5 && next.duration_min <= 240)) throw bad('Duration must be between 5 and 240 minutes');
-    if (next.status === 'cancelled' && a.status !== 'cancelled') {
-      if (!CANCEL_REASONS.includes(str(b.cancel_reason))) throw bad('Choose a reason for cancelling');
-      Object.assign(next, { cancel_reason: str(b.cancel_reason), cancelled_by: req.user.display_name, cancelled_at: stamp() });
-    }
-    if (next.status !== 'cancelled') Object.assign(next, { cancel_reason: null, cancelled_by: null, cancelled_at: null });
-    const updated = await db.tx(async (t) => {
-      if (next.status !== 'cancelled') {
-        const taken = await clash(t, c, next.doctor_id, next.starts_at, next.duration_min, a.appointment_id);
-        if (taken) throw new HttpError(409, `That slot is taken: ${taken.name} at ${taken.starts_at.slice(11)}`, { code: 'taken' });
-      }
-      return (await t.run(`UPDATE appointment SET starts_at=@starts_at, doctor_id=@doctor_id, duration_min=@duration_min, reason=@reason,
-                           status=@status, cancel_reason=@cancel_reason, cancelled_by=@cancelled_by, cancelled_at=@cancelled_at
-                           WHERE appointment_id=@id RETURNING *`, { ...next, id: a.appointment_id })).rows[0];
-    });
-    res.json(updated);
+    if (!isStamp(next.starts_at)) throw bad('Choose a date and time', 'اختر التاريخ والوقت');
+    if (!(next.duration_min >= 5 && next.duration_min <= 240)) throw bad('Duration must be between 5 and 240 minutes', 'المدة بين 5 و240 دقيقة');
+    const doc = await doctorOf(t, req.user.clinic_id, next.doctor_id);
+    if (!a.is_walk_in) await assertFree(t, doc, next.starts_at, next.duration_min, a.appointment_id);
+    return t.get(`UPDATE appointment SET starts_at = @starts_at, doctor_id = @doctor_id, duration_min = @duration_min, reason = @reason
+                  WHERE appointment_id = @id RETURNING *`, { ...next, id: a.appointment_id });
   });
 
-  route('get', '/api/clinic/patients', 'clinic staff', 'Search ?q= — 3+ letters of a name (Arabic or English) or 3+ digits of a phone. Only patients my clinic knows.', staff, async (req, res) => {
-    const q = str(req.query.q);
-    const dg = auth.digits(q);
-    const isPhone = dg.length >= 3 && dg.length >= q.replace(/\s/g, '').length - 1;
-    if (!isPhone && q.length < 3) return res.json([]);
-    res.json(await db.all(`
-      SELECT p.*, (SELECT MAX(visit_date) FROM visit v WHERE v.patient_id = p.patient_id AND v.clinic_id = @clinic) AS last_visit
+  route('post', '/api/clinic/appointments/:id/status', STAFF_ROLES,
+    'Move an appointment along: {action: check_in | complete | no_show | cancel (with cancel_reason) | restore}.', async (req, t) => {
+      const a = await t.get('SELECT * FROM appointment WHERE appointment_id = @id', { id: id(req.params.id) });
+      if (!a) throw new HttpError(404, 'Appointment not found', { ar: 'الموعد غير موجود' });
+      const b = req.body || {};
+      const allowed = {
+        check_in: ['booked'], complete: ['booked', 'checked_in'], no_show: ['booked'],
+        cancel: ['booked', 'checked_in'], restore: ['cancelled', 'no_show'],
+      }[b.action];
+      if (!allowed) throw bad('Unknown action', 'إجراء غير معروف');
+      if (!allowed.includes(a.status)) throw bad(`An appointment that is ${a.status.replace('_', ' ')} cannot be changed that way`, 'لا يمكن تغيير حالة هذا الموعد بهذه الطريقة');
+      const now = stamp();
+      const set = { status: a.status, checked_in_at: a.checked_in_at, completed_at: a.completed_at, cancel_reason: null, cancelled_by: null, cancelled_at: null };
+      if (b.action === 'check_in') Object.assign(set, { status: 'checked_in', checked_in_at: now });
+      if (b.action === 'complete') Object.assign(set, { status: 'completed', completed_at: now });
+      if (b.action === 'no_show') set.status = 'no_show';
+      if (b.action === 'cancel') {
+        if (!CANCEL_REASONS.includes(str(b.cancel_reason))) throw bad('Choose a reason for cancelling', 'اختر سبب الإلغاء');
+        Object.assign(set, { status: 'cancelled', cancel_reason: str(b.cancel_reason), cancelled_by: req.user.display_name, cancelled_at: now });
+      }
+      if (b.action === 'restore') {
+        const doc = await doctorOf(t, req.user.clinic_id, a.doctor_id);
+        await assertFree(t, doc, a.starts_at, a.duration_min, a.appointment_id);
+        Object.assign(set, { status: 'booked', checked_in_at: null, completed_at: null });
+      }
+      return t.get(`UPDATE appointment SET status = @status, checked_in_at = @checked_in_at, completed_at = @completed_at,
+                      cancel_reason = @cancel_reason, cancelled_by = @cancelled_by, cancelled_at = @cancelled_at
+                    WHERE appointment_id = @id RETURNING *`, { ...set, id: a.appointment_id });
+    });
+
+  route('get', '/api/clinic/queue', STAFF_ROLES, 'Today’s waiting queue: checked-in patients in arrival order, then those still expected.', async (req, t) => {
+    const rows = await t.all(`
+      SELECT a.*, p.name AS patient_name, p.name_ar AS patient_name_ar, p.mrn, d.name AS doctor_name, d.name_ar AS doctor_name_ar
+      FROM appointment a JOIN patient p ON p.patient_id = a.patient_id JOIN doctor d ON d.doctor_id = a.doctor_id
+      WHERE a.clinic_id = @c AND substr(a.starts_at, 1, 10) = @today AND a.status IN ('booked', 'checked_in', 'completed')
+      ORDER BY a.checked_in_at NULLS LAST, a.starts_at`, { c: req.user.clinic_id, today: ymd() });
+    return {
+      now: stamp(),
+      waiting: rows.filter((r) => r.status === 'checked_in'),
+      expected: rows.filter((r) => r.status === 'booked').sort((x, y) => x.starts_at.localeCompare(y.starts_at)),
+      done: rows.filter((r) => r.status === 'completed'),
+    };
+  });
+
+  // ================================================================ CLINIC — patients
+  route('get', '/api/clinic/patients', STAFF_ROLES, 'Search ?q= by name (Arabic or English), phone or record number (MK-…). Only patients my clinic may see.', async (req, t) => {
+    const q = str(req.query.q, 80);
+    const digits = q.replace(/\D/g, '');
+    if (q.length < 2 && digits.length < 3) return [];
+    return t.all(`
+      SELECT p.patient_id, p.mrn, p.name, p.name_ar, p.phone, p.date_of_birth, p.sex,
+             (SELECT max(substr(a.starts_at, 1, 10)) FROM appointment a WHERE a.patient_id = p.patient_id AND a.clinic_id = @c
+                AND a.status IN ('completed', 'checked_in')) AS last_seen,
+             maak_granted(p.patient_id) AS via_grant
       FROM patient p
-      WHERE ${access.KNOWS_PATIENT}
-        AND ( ${isPhone ? "regexp_replace(p.phone, '\\D', '', 'g') LIKE @digits" : '(p.name ILIKE @like OR p.name_ar ILIKE @like)'} )
-      ORDER BY p.name LIMIT 20`, { clinic: req.user.clinic_id, like: `%${q}%`, digits: `%${dg}%` }));
+      WHERE p.name ILIKE @like OR coalesce(p.name_ar, '') ILIKE @like OR upper(p.mrn) = upper(@q)
+         OR (length(@digits) >= 3 AND regexp_replace(p.phone, '\\D', '', 'g') LIKE @dlike)
+      ORDER BY p.name LIMIT 25`, { c: req.user.clinic_id, q, like: `%${q}%`, digits, dlike: `%${digits}%` });
   });
 
-  route('post', '/api/clinic/patients', 'clinic staff', 'Register a patient in four fields. Returns the patient and their app PIN (shown once).', staff, async (req, res) => {
-    res.status(201).json(await db.tx((t) => createPatient(t, req.user.clinic_id, req.body || {})));
-  });
-
-  route('get', '/api/clinic/patients/:id', 'clinic staff', 'A patient’s record as my clinic may see it. Logged for the patient (NFR-4) unless ?poll=1.', staff, async (req, res) => {
-    const c = req.user.clinic_id;
-    const p = await visiblePatient(c, req.params.id);
-    if (!req.query.poll) await access.logAccess(db, { patientId: p.patient_id, clinicId: c, userId: req.user.user_id, action: 'opened_record' });
-    const appointments = await db.all(`
-      SELECT a.*, d.name AS doctor_name FROM appointment a JOIN doctor d ON d.doctor_id = a.doctor_id
-      WHERE a.patient_id = @p AND a.clinic_id = @c AND a.starts_at >= @from AND a.status IN ('booked', 'walk_in')
-      ORDER BY a.starts_at`, { p: p.patient_id, c, from: `${ymd()} 00:00` });
-    res.json({
-      patient: { ...p, home_clinic_name: (await getClinic(p.home_clinic_id)).name },
-      access: { via_grant: !!(await access.activeGrantSince(db, c, p.patient_id)), since: await access.activeGrantSince(db, c, p.patient_id) },
-      visits: await access.visitsForClinic(db, c, p.patient_id),
-      appointments,
-    });
-  });
-
-  route('post', '/api/clinic/patients/:id/pin', 'clinic staff', 'Issue a new patient-app PIN (e.g. the patient forgot it).', staff, async (req, res) => {
-    const p = await visiblePatient(req.user.clinic_id, req.params.id);
-    res.json({ pin: await auth.issuePatientPin(db, p), phone: p.phone });
-  });
-
-  route('post', '/api/clinic/patients/:id/visits', 'doctor', 'Write a visit with prescription lines and an optional follow-up date.', need('doctor'), async (req, res) => {
-    const c = req.user.clinic_id;
-    const p = await visiblePatient(c, req.params.id);
+  route('post', '/api/clinic/patients', STAFF_ROLES, 'Register a patient: demographics, optional clinical profile, optional email for a patient-app login (password shown once).', async (req, t) => {
     const b = req.body || {};
-    const doc = await doctorOf(c, req.user.doctor_id); // a doctor writes their own visits
-    const visitDate = isDate(str(b.visit_date)) ? str(b.visit_date) : ymd();
-    if (visitDate > ymd()) throw bad('A visit cannot be in the future');
-    const followUp = opt(b.follow_up_due);
-    if (followUp && (!isDate(followUp) || followUp <= visitDate)) throw bad('Follow-up date must be after the visit');
-    const lines = (Array.isArray(b.prescriptions) ? b.prescriptions : [])
-      .map((r) => ({ drug: str(r.drug), dose: opt(r.dose), frequency: opt(r.frequency), days: str(r.days) ? Number(r.days) : null }))
-      .filter((r) => r.drug || r.dose || r.frequency || r.days);
-    for (const r of lines) {
-      if (!r.drug) throw bad('Each prescription line needs a drug name');
-      if (r.days !== null && !(Number.isInteger(r.days) && r.days > 0 && r.days <= 365)) throw bad(`Days for ${r.drug} must be a whole number from 1 to 365`);
-    }
-    if (![b.complaint, b.diagnosis, b.shareable_summary, b.private_note].some((x) => str(x))) throw bad('The visit is empty');
+    const f = readPatientFields(b);
+    const patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
+                                 VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @c, @at) RETURNING *`, { ...f, c: req.user.clinic_id, at: stamp() });
+    if (b.profile) await saveProfile(t, patient.patient_id, b.profile, req.user.display_name);
+    const login = f.email ? await issueLogin(t, patient, f.email) : null;
+    return created({ patient, login });
+  });
 
-    const visitId = await db.tx(async (t) => {
-      const v = (await t.run(`
-        INSERT INTO visit (patient_id, clinic_id, doctor_id, visit_date, complaint, diagnosis, private_note, shareable_summary, follow_up_due)
-        VALUES (@p, @c, @d, @date, @complaint, @diagnosis, @private_note, @summary, @fu) RETURNING visit_id`,
-      { p: p.patient_id, c, d: doc.doctor_id, date: visitDate, complaint: opt(b.complaint), diagnosis: opt(b.diagnosis),
-        private_note: opt(b.private_note), summary: opt(b.shareable_summary), fu: followUp })).rows[0].visit_id;
-      for (const r of lines) {
-        await t.run('INSERT INTO prescription (visit_id, drug, dose, frequency, days) VALUES (@v, @drug, @dose, @frequency, @days)', { v, ...r });
+  route('get', '/api/clinic/patients/:id', STAFF_ROLES,
+    'A patient’s record as I may see it. Doctors also get consultations; front desk does not. Logged for the patient unless ?poll=1.', async (req, t) => {
+      const p = await patientOr403(t, req.params.id);
+      const c = req.user.clinic_id;
+      const rel = await t.get(`SELECT maak_knows(@p) AS knows, maak_granted(@p) AS granted,
+                                 (SELECT ${tsLocal('granted_at')} FROM access_grant WHERE patient_id = @p AND clinic_id = @c AND revoked_at IS NULL) AS since`,
+      { p: p.patient_id, c });
+      p.home_clinic_name = (await t.get('SELECT name FROM clinic WHERE clinic_id = @h', { h: p.home_clinic_id }))?.name;
+      const profile = await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: p.patient_id });
+      const visits = req.user.role === 'doctor' ? await visitsFor(t, 'v.patient_id = @p', { p: p.patient_id }) : null;
+      if (visits) for (const v of visits) v.shared = v.clinic_id !== c;
+      const appointments = await t.all(`
+        SELECT a.*, d.name AS doctor_name, d.name_ar AS doctor_name_ar FROM appointment a JOIN doctor d ON d.doctor_id = a.doctor_id
+        WHERE a.patient_id = @p AND a.clinic_id = @c ORDER BY a.starts_at DESC LIMIT 20`, { p: p.patient_id, c });
+      const followUps = await t.all(`SELECT f.*, d.name AS doctor_name FROM follow_up f JOIN doctor d ON d.doctor_id = f.doctor_id
+                                     WHERE f.patient_id = @p ORDER BY f.due_date DESC`, { p: p.patient_id });
+      const hasLogin = !!(await t.get(`SELECT maak_knows(@p) AND EXISTS (SELECT 1 FROM patient WHERE patient_id = @p AND email IS NOT NULL) AS x`, { p: p.patient_id })).x;
+      if (req.query.poll !== '1') {
+        await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, action) VALUES (@p, @c, @u, @a)`,
+          { p: p.patient_id, c, u: req.user.user_id, a: !rel.knows && rel.granted ? 'viewed_shared_history' : 'opened_record' });
       }
-      if (b.appointment_id) {
-        await t.run(`UPDATE appointment SET status = 'completed'
-                     WHERE appointment_id = @a AND clinic_id = @c AND patient_id = @p AND status <> 'cancelled'`,
-        { a: Number(b.appointment_id) || 0, c, p: p.patient_id });
-      }
-      return v;
+      return { patient: p, profile: profile || null, access: { own: rel.knows, via_grant: rel.granted, since: rel.since }, visits, appointments, follow_ups: followUps, has_email: hasLogin };
     });
-    res.status(201).json({ visit_id: visitId });
+
+  route('patch', '/api/clinic/patients/:id', STAFF_ROLES, 'Update demographics of a patient my clinic knows.', async (req, t) => {
+    const p = await patientOr403(t, req.params.id);
+    const f = readPatientFields({ ...p, ...(req.body || {}) });
+    const r = await t.get(`UPDATE patient SET name = @name, name_ar = @name_ar, phone = @phone, email = @email, date_of_birth = @dob, sex = @sex
+                           WHERE patient_id = @p RETURNING *`, { ...f, p: p.patient_id });
+    if (!r) throw new HttpError(403, 'Only a clinic with its own relationship to the patient can edit their details', { code: 'no_access', ar: 'لا يمكن التعديل إلا للعيادة المسجّل لديها المريض' });
+    return r;
   });
 
-  route('get', '/api/clinic/visits/:id/print', 'clinic staff', 'One of my clinic’s visits, formatted for a printed prescription (US-3.3).', staff, async (req, res) => {
-    const v = await db.get(`
-      SELECT v.visit_id, v.visit_date, v.diagnosis, v.follow_up_due, p.name AS patient_name, p.name_ar AS patient_name_ar,
-             p.date_of_birth, p.sex, p.phone AS patient_phone, d.name AS doctor_name, d.specialty, c.name AS clinic_name, c.area, c.phone AS clinic_phone
-      FROM visit v JOIN patient p ON p.patient_id = v.patient_id JOIN doctor d ON d.doctor_id = v.doctor_id JOIN clinic c ON c.clinic_id = v.clinic_id
-      WHERE v.visit_id = @id AND v.clinic_id = @c`, { id: Number(req.params.id) || 0, c: req.user.clinic_id });
-    if (!v) throw new HttpError(404, 'Visit not found at this clinic');
-    v.prescriptions = await db.all('SELECT drug, dose, frequency, days FROM prescription WHERE visit_id = @v ORDER BY prescription_id', { v: v.visit_id });
-    res.json(v);
+  route('put', '/api/clinic/patients/:id/profile', STAFF_ROLES, 'Save the clinical profile: allergies, chronic conditions, current medications, history.', async (req, t) => {
+    const p = await patientOr403(t, req.params.id);
+    if (!(await t.get('SELECT maak_knows(@p) AS k', { p: p.patient_id })).k) {
+      throw new HttpError(403, 'A clinic with shared access can read the profile but not change it', { code: 'no_access', ar: 'العيادة ذات الوصول المشترك تقرأ الملف ولا تعدّله' });
+    }
+    await saveProfile(t, p.patient_id, req.body || {}, req.user.display_name);
+    return t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: p.patient_id });
   });
 
-  route('get', '/api/clinic/followups', 'clinic staff', 'Call list: due this week or overdue, not superseded, no future booking here (US-4.3).', staff, async (req, res) => {
+  route('post', '/api/clinic/patients/:id/login', STAFF_ROLES, 'Create or reset the patient’s app login. Returns a new password, shown once.', async (req, t) => {
+    const p = await patientOr403(t, req.params.id);
+    const email = str((req.body && req.body.email) || p.email, 160).toLowerCase();
+    if (!auth.EMAIL.test(email)) throw bad('Enter the patient’s email address first', 'أدخل البريد الإلكتروني للمريض أولًا');
+    if (email !== p.email) await t.run('UPDATE patient SET email = @e WHERE patient_id = @p', { e: email, p: p.patient_id });
+    return issueLogin(t, p, email);
+  });
+
+  // ================================================================ CLINIC — consultations (doctors)
+  function readVisit(b) {
+    const v = {
+      visit_date: str(b.visit_date) || ymd(),
+      complaint: opt(b.complaint), examination: opt(b.examination), diagnosis: opt(b.diagnosis),
+      treatment_plan: opt(b.treatment_plan), private_note: opt(b.private_note), shareable_summary: opt(b.shareable_summary),
+      follow_up_due: opt(b.follow_up_due, 10), follow_up_reason: opt(b.follow_up_reason, 200),
+    };
+    if (!isDate(v.visit_date) || v.visit_date > ymd()) throw bad('The visit date cannot be in the future', 'لا يمكن أن يكون تاريخ الزيارة في المستقبل');
+    if (v.follow_up_due && (!isDate(v.follow_up_due) || v.follow_up_due <= v.visit_date)) {
+      throw bad('The follow-up date must be after the visit', 'يجب أن يكون موعد المتابعة بعد الزيارة');
+    }
+    const rx = (Array.isArray(b.prescriptions) ? b.prescriptions : []).map((r) => ({
+      drug: str(r.drug, 120), dose: opt(r.dose, 60), route: opt(r.route, 40), frequency: opt(r.frequency, 80),
+      duration: opt(r.duration, 60), instructions: opt(r.instructions, 300),
+    })).filter((r) => r.drug || r.dose || r.frequency || r.duration || r.instructions);
+    for (const r of rx) if (!r.drug) throw bad('Each prescription line needs a medicine name', 'كل سطر في الوصفة يحتاج اسم الدواء');
+    if (rx.length > 20) throw bad('Up to 20 medicines per visit', 'حتى 20 دواء لكل زيارة');
+    if (![v.complaint, v.examination, v.diagnosis, v.treatment_plan, v.private_note, v.shareable_summary].some(Boolean) && !rx.length) {
+      throw bad('The consultation is empty', 'الاستشارة فارغة');
+    }
+    const finalise = b.finalise === true;
+    if (finalise && (!v.diagnosis || !v.shareable_summary)) {
+      throw bad('To finalise, write a diagnosis and a shareable summary', 'لإنهاء الاستشارة اكتب التشخيص والملخص القابل للمشاركة');
+    }
+    for (const r of rx) if (finalise && !r.dose) throw bad(`Write the dose for ${r.drug} before finalising`, `اكتب جرعة ${r.drug} قبل الإنهاء`);
+    return { v, rx, finalise };
+  }
+  async function writeVisitChildren(t, visitId, v, rx) {
+    await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @complaint, @examination, @diagnosis, @treatment_plan)
+                 ON CONFLICT (visit_id) DO UPDATE SET complaint = EXCLUDED.complaint, examination = EXCLUDED.examination,
+                   diagnosis = EXCLUDED.diagnosis, treatment_plan = EXCLUDED.treatment_plan`, { id: visitId, ...v });
+    if (v.private_note) {
+      await t.run(`INSERT INTO visit_private_note (visit_id, note) VALUES (@id, @n) ON CONFLICT (visit_id) DO UPDATE SET note = EXCLUDED.note`, { id: visitId, n: v.private_note });
+    } else {
+      await t.run('DELETE FROM visit_private_note WHERE visit_id = @id', { id: visitId });
+    }
+    await t.run('DELETE FROM prescription WHERE visit_id = @id', { id: visitId });
+    for (const r of rx) {
+      await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions)
+                   VALUES (@id, @drug, @dose, @route, @frequency, @duration, @instructions)`, { id: visitId, ...r });
+    }
+  }
+  async function finaliseVisit(t, req, visitId, v, appointmentId, patientId) {
+    const now = stamp();
+    await t.run(`UPDATE visit SET status = 'final', finalised_at = @now, updated_at = @now WHERE visit_id = @id`, { id: visitId, now });
+    if (v.follow_up_due) {
+      await t.run(`INSERT INTO follow_up (visit_id, patient_id, clinic_id, doctor_id, due_date, reason) VALUES (@v, @p, @c, @d, @due, @r)`,
+        { v: visitId, p: patientId, c: req.user.clinic_id, d: req.user.doctor_id, due: v.follow_up_due, r: v.follow_up_reason || v.diagnosis });
+    }
+    if (appointmentId) {
+      await t.run(`UPDATE appointment SET status = 'completed', completed_at = @now
+                   WHERE appointment_id = @a AND patient_id = @p AND status IN ('booked', 'checked_in')`, { a: appointmentId, p: patientId, now });
+    }
+  }
+
+  route('post', '/api/clinic/patients/:id/visits', ['doctor'],
+    'Start a consultation: saved as a draft, or finalised at once with {finalise:true}. Written as the signed-in doctor.', async (req, t) => {
+      const p = await patientOr403(t, req.params.id);
+      const { v, rx, finalise } = readVisit(req.body || {});
+      const apptId = id(req.body && req.body.appointment_id) || null;
+      const now = stamp();
+      const row = await t.get(`
+        INSERT INTO visit (patient_id, clinic_id, doctor_id, appointment_id, visit_date, status, shareable_summary, follow_up_due, follow_up_reason, created_at, updated_at)
+        VALUES (@p, @c, @d, @a, @date, 'draft', @summary, @fu, @fur, @now, @now) RETURNING visit_id`,
+      { p: p.patient_id, c: req.user.clinic_id, d: req.user.doctor_id, a: apptId, date: v.visit_date, summary: v.shareable_summary,
+        fu: v.follow_up_due, fur: v.follow_up_reason, now });
+      await writeVisitChildren(t, row.visit_id, v, rx);
+      if (finalise) await finaliseVisit(t, req, row.visit_id, v, apptId, p.patient_id);
+      return created({ visit_id: row.visit_id, status: finalise ? 'final' : 'draft' });
+    });
+
+  route('get', '/api/clinic/visits/:id', ['doctor'], 'One consultation of my clinic, for editing or review.', async (req, t) => {
+    const [v] = await visitsFor(t, 'v.visit_id = @id AND v.clinic_id = @c', { id: id(req.params.id), c: req.user.clinic_id });
+    if (!v) throw new HttpError(404, 'Consultation not found', { ar: 'الاستشارة غير موجودة' });
+    return v;
+  });
+
+  route('put', '/api/clinic/visits/:id', ['doctor'], 'Update my draft consultation; {finalise:true} locks it and releases it to the patient.', async (req, t) => {
+    const cur = await t.get(`SELECT * FROM visit WHERE visit_id = @id AND clinic_id = @c`, { id: id(req.params.id), c: req.user.clinic_id });
+    if (!cur) throw new HttpError(404, 'Consultation not found', { ar: 'الاستشارة غير موجودة' });
+    if (cur.status !== 'draft') throw new HttpError(409, 'A finalised consultation cannot be changed', { code: 'final', ar: 'لا يمكن تعديل استشارة منتهية' });
+    if (cur.doctor_id !== req.user.doctor_id) throw new HttpError(403, 'Only the doctor who started this draft can edit it', { code: 'role', ar: 'يعدّل المسودة الطبيب الذي بدأها فقط' });
+    const { v, rx, finalise } = readVisit(req.body || {});
+    const r = await t.run(`UPDATE visit SET visit_date = @date, shareable_summary = @summary, follow_up_due = @fu, follow_up_reason = @fur, updated_at = @now
+                           WHERE visit_id = @id`, { id: cur.visit_id, date: v.visit_date, summary: v.shareable_summary, fu: v.follow_up_due, fur: v.follow_up_reason, now: stamp() });
+    if (!r.changes) throw new HttpError(409, 'This consultation can no longer be changed', { code: 'final', ar: 'لم يعد ممكنًا تعديل هذه الاستشارة' });
+    await writeVisitChildren(t, cur.visit_id, v, rx);
+    if (finalise) await finaliseVisit(t, req, cur.visit_id, v, cur.appointment_id, cur.patient_id);
+    return { visit_id: cur.visit_id, status: finalise ? 'final' : 'draft' };
+  });
+
+  async function printable(t, where, params) {
+    const [v] = await visitsFor(t, where, params);
+    if (!v || v.status !== 'final') return null;
+    const p = await t.get('SELECT name, name_ar, mrn, date_of_birth, sex FROM patient WHERE patient_id = @p', { p: v.patient_id });
+    const c = await t.get('SELECT name, name_ar, area, phone FROM clinic WHERE clinic_id = @c', { c: v.clinic_id });
+    return {
+      visit_id: v.visit_id, visit_date: v.visit_date, diagnosis: v.diagnosis, follow_up_due: v.follow_up_due,
+      patient: p, clinic: c, doctor: { name: v.doctor_name, name_ar: v.doctor_name_ar, specialty: v.doctor_specialty }, prescriptions: v.prescriptions,
+    };
+  }
+  route('get', '/api/clinic/visits/:id/print', ['doctor'], 'A finalised consultation of my clinic, formatted for a printed prescription.', async (req, t) => {
+    const out = await printable(t, 'v.visit_id = @id AND v.clinic_id = @c', { id: id(req.params.id), c: req.user.clinic_id });
+    if (!out) throw new HttpError(404, 'Only a finalised consultation of this clinic can be printed', { ar: 'لا تُطبع إلا استشارة منتهية من هذه العيادة' });
+    return out;
+  });
+
+  // ================================================================ CLINIC — follow-ups
+  route('get', '/api/clinic/followups', STAFF_ROLES, 'Follow-up calls: due within 7 days or overdue, not yet resolved, and not already booked.', async (req, t) => {
     const today = ymd();
-    res.json({
-      today, week_end: addDays(today, 6),
-      items: await db.all(`
-        SELECT v.visit_id, v.patient_id, p.name, p.name_ar, p.phone, v.follow_up_due, v.visit_date,
-               COALESCE(v.diagnosis, v.complaint) AS reason, d.name AS doctor_name, fc.called_at, fc.called_by
-        FROM visit v
-        JOIN patient p ON p.patient_id = v.patient_id
-        JOIN doctor  d ON d.doctor_id  = v.doctor_id
-        LEFT JOIN follow_up_call fc ON fc.visit_id = v.visit_id
-        WHERE v.clinic_id = @clinic
-          AND v.follow_up_due IS NOT NULL
-          AND v.follow_up_due <= @weekEnd
-          AND NOT EXISTS (SELECT 1 FROM visit v2
-                          WHERE v2.patient_id = v.patient_id AND v2.clinic_id = v.clinic_id
-                            AND (v2.visit_date > v.visit_date OR (v2.visit_date = v.visit_date AND v2.visit_id > v.visit_id)))
-          AND NOT EXISTS (SELECT 1 FROM appointment a
-                          WHERE a.patient_id = v.patient_id AND a.clinic_id = v.clinic_id
-                            AND a.status = 'booked' AND a.starts_at >= @now)
-        ORDER BY (fc.called_at IS NOT NULL), v.follow_up_due, p.name`,
-      { clinic: req.user.clinic_id, weekEnd: addDays(today, 6), now: stamp() }),
+    const items = await t.all(`
+      SELECT f.*, p.name, p.name_ar, p.phone, p.mrn, d.name AS doctor_name, d.name_ar AS doctor_name_ar
+      FROM follow_up f JOIN patient p ON p.patient_id = f.patient_id JOIN doctor d ON d.doctor_id = f.doctor_id
+      WHERE f.clinic_id = @c AND f.due_date <= @week AND f.status IN ('open', 'no_answer', 'reached')
+        AND NOT EXISTS (SELECT 1 FROM appointment a WHERE a.patient_id = f.patient_id AND a.clinic_id = f.clinic_id
+                        AND a.status IN ('booked', 'checked_in') AND a.starts_at >= @today)
+      ORDER BY f.due_date, p.name`, { c: req.user.clinic_id, week: addDays(today, 6), today: `${today} 00:00` });
+    const resolved = await t.all(`
+      SELECT f.*, p.name, p.name_ar, p.mrn FROM follow_up f JOIN patient p ON p.patient_id = f.patient_id
+      WHERE f.clinic_id = @c AND f.status IN ('declined', 'rebooked') AND f.contacted_at >= @since ORDER BY f.contacted_at DESC LIMIT 10`,
+    { c: req.user.clinic_id, since: `${addDays(today, -7)} 00:00` });
+    return { today, week_end: addDays(today, 6), items, resolved };
+  });
+
+  route('post', '/api/clinic/followups/:id/outcome', STAFF_ROLES, 'Record a contact outcome: {status: no_answer | reached | declined | open, note}.', async (req, t) => {
+    const b = req.body || {};
+    if (!['open', 'no_answer', 'reached', 'declined'].includes(b.status)) throw bad('Choose an outcome', 'اختر نتيجة الاتصال');
+    const r = await t.get(`UPDATE follow_up SET status = @s, outcome_note = @n, contacted_at = @at, contacted_by = @by
+                           WHERE follow_up_id = @id RETURNING *`,
+    { s: b.status, n: opt(b.note, 500), at: b.status === 'open' ? null : stamp(), by: b.status === 'open' ? null : req.user.display_name, id: id(req.params.id) });
+    if (!r) throw new HttpError(404, 'Follow-up not found', { ar: 'المتابعة غير موجودة' });
+    return r;
+  });
+
+  route('post', '/api/clinic/followups/:id/rebook', STAFF_ROLES, 'Book the follow-up appointment: {doctor_id, starts_at, duration_min}. Marks the follow-up as rebooked.', async (req, t) => {
+    const f = await t.get('SELECT * FROM follow_up WHERE follow_up_id = @id', { id: id(req.params.id) });
+    if (!f) throw new HttpError(404, 'Follow-up not found', { ar: 'المتابعة غير موجودة' });
+    const b = req.body || {};
+    const startsAt = str(b.starts_at);
+    const duration = Number(b.duration_min) || 15;
+    if (!isStamp(startsAt) || startsAt < `${ymd()} 00:00`) throw bad('Choose a date and time from today on', 'اختر تاريخًا ووقتًا من اليوم فصاعدًا');
+    const doc = await doctorOf(t, req.user.clinic_id, b.doctor_id || f.doctor_id);
+    await assertFree(t, doc, startsAt, duration);
+    const a = await t.get(`INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, created_by)
+                           VALUES (@p, @d, @c, @s, @dur, @r, @by) RETURNING *`,
+    { p: f.patient_id, d: doc.doctor_id, c: req.user.clinic_id, s: startsAt, dur: duration, r: `Follow-up: ${f.reason || ''}`.trim(), by: req.user.display_name });
+    await t.run(`UPDATE follow_up SET status = 'rebooked', rebooked_appointment_id = @a, contacted_at = @at, contacted_by = @by WHERE follow_up_id = @id`,
+      { a: a.appointment_id, at: stamp(), by: req.user.display_name, id: f.follow_up_id });
+    return created({ appointment: a });
+  });
+
+  // ================================================================ CLINIC — sharing
+  route('post', '/api/clinic/access-requests', STAFF_ROLES,
+    'Submit a patient’s 6-character code. Creates a request the patient must approve. 5 wrong codes in 15 minutes locks this clinic out for a while.', async (req, t) => {
+      const r = await t.get('SELECT * FROM maak_request_access(@code)', { code: str(req.body && req.body.code, 20) });
+      const fail = {
+        invalid: [400, 'Codes are 6 characters: letters and digits, without O, 0, I or 1.', 'الرمز 6 خانات: حروف وأرقام بدون O و0 وI و1.'],
+        not_found: [404, 'No such code. Check it with the patient.', 'لا يوجد رمز كهذا. راجعه مع المريض.'],
+        already_used: [409, 'This code has already been used. Ask the patient for a new one.', 'هذا الرمز استُخدم من قبل. اطلب من المريض رمزًا جديدًا.'],
+        expired: [410, 'This code has expired (codes last 10 minutes). Ask the patient for a new one.', 'انتهت صلاحية الرمز (10 دقائق). اطلب رمزًا جديدًا.'],
+        too_many_attempts: [429, 'Too many wrong codes from this clinic. Wait 15 minutes and try again.', 'محاولات خاطئة كثيرة من هذه العيادة. انتظر 15 دقيقة ثم حاول مجددًا.'],
+        forbidden: [403, 'Your account cannot do this', 'حسابك لا يملك هذه الصلاحية'],
+      }[r.result];
+      if (fail) return new HttpError(fail[0], fail[1], { code: r.result, ar: fail[2] }); // returned, so the attempt is kept
+      return created({ request_id: r.request_id, first_name: r.first_name, status: 'pending' });
     });
+
+  route('get', '/api/clinic/access-requests', STAFF_ROLES, 'My clinic’s access requests and their status. The patient’s name appears once they approve.', async (req, t) => {
+    return t.all(`
+      SELECT r.request_id, r.status, ${tsLocal('r.requested_at')} AS requested_at, ${tsLocal('r.decided_at')} AS decided_at,
+             r.patient_id, p.name AS patient_name, p.name_ar AS patient_name_ar, p.mrn, maak_staff_name(r.requested_by) AS requested_by,
+             EXISTS (SELECT 1 FROM access_grant g WHERE g.request_id = r.request_id AND g.revoked_at IS NULL) AS active
+      FROM access_request r LEFT JOIN patient p ON p.patient_id = r.patient_id
+      WHERE r.clinic_id = @c ORDER BY r.requested_at DESC LIMIT 30`, { c: req.user.clinic_id });
   });
 
-  route('post', '/api/clinic/followups/:visitId/called', 'clinic staff', 'Tick (or untick with {called:false}) a follow-up call.', staff, async (req, res) => {
-    const v = await db.get('SELECT visit_id FROM visit WHERE visit_id = @v AND clinic_id = @c', { v: Number(req.params.visitId) || 0, c: req.user.clinic_id });
-    if (!v) throw new HttpError(404, 'Follow-up not found');
-    if (req.body && req.body.called === false) await db.run('DELETE FROM follow_up_call WHERE visit_id = @v', { v: v.visit_id });
-    else {
-      await db.run(`INSERT INTO follow_up_call (visit_id, called_at, called_by) VALUES (@v, @at, @by)
-                    ON CONFLICT (visit_id) DO UPDATE SET called_at = EXCLUDED.called_at, called_by = EXCLUDED.called_by`,
-      { v: v.visit_id, at: stamp(), by: req.user.display_name });
-    }
-    res.json({ ok: true });
-  });
-
-  route('post', '/api/clinic/redeem', 'clinic staff', 'Redeem a patient’s 6-character code for my clinic (US-5.2).', staff, async (req, res) => {
-    const c = req.user.clinic_id;
-    const r = await access.redeemCode(db, c, req.body && req.body.code);
-    if (!r.ok) {
-      const msg = {
-        invalid: 'Codes are 6 characters, letters and digits (no O, 0, I or 1).',
-        not_found: 'No such code. Check it with the patient.',
-        already_used: 'This code has already been used. Ask the patient for a new one.',
-        revoked: 'The patient cancelled this code.',
-      }[r.reason];
-      throw new HttpError(r.reason === 'invalid' ? 400 : 409, msg, { code: r.reason });
-    }
-    await access.logAccess(db, { patientId: r.grant.patient_id, clinicId: c, userId: req.user.user_id, action: 'redeemed_code' });
-    const p = await getPatient(r.grant.patient_id);
-    res.json({ patient_id: p.patient_id, name: p.name, name_ar: p.name_ar });
-  });
-
-  route('get', '/api/clinic/connect', 'clinic staff', 'Address and QR code for opening the patient app on a phone.', staff, async (req, res) => {
-    const base = publicBase(req);
-    const url = `${base}/patient/`;
-    res.json({ url, svg: await QRCode.toString(url, { type: 'svg', margin: 1, color: { dark: '#12403f', light: '#ffffff' } }) });
+  route('get', '/api/clinic/connect', STAFF_ROLES, 'Address and QR code for opening the patient app on a phone.', async (req) => {
+    const url = `${publicBase(req)}/patient/`;
+    return { url, svg: await QRCode.toString(url, { type: 'svg', margin: 1, color: { dark: '#11685E', light: '#ffffff' } }) };
   });
 
   // ================================================================ PATIENT
-  route('get', '/api/me/record', 'patient', 'My visits (never a private note), upcoming appointments and follow-ups.', patientOnly, async (req, res) => {
+  route('get', '/api/me/record', ['patient'], 'My released record: profile, finalised consultations (never a private note), prescriptions, appointments, reminders.', async (req, t) => {
     const pid = req.user.patient_id;
-    const p = await getPatient(pid);
-    const visits = await access.visitsForPatient(db, pid);
-    const appointments = await db.all(`
-      SELECT a.appointment_id, a.starts_at, a.reason, a.status, a.clinic_id, c.name AS clinic_name, c.phone AS clinic_phone, d.name AS doctor_name
+    const patient = await t.get('SELECT * FROM patient WHERE patient_id = @p', { p: pid });
+    const profile = await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid });
+    const visits = await visitsFor(t, 'v.patient_id = @p', { p: pid });
+    const appointments = await t.all(`
+      SELECT a.appointment_id, a.starts_at, a.reason, a.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
+             d.name AS doctor_name, d.name_ar AS doctor_name_ar
       FROM appointment a JOIN clinic c ON c.clinic_id = a.clinic_id JOIN doctor d ON d.doctor_id = a.doctor_id
-      WHERE a.patient_id = @p AND a.status = 'booked' AND a.starts_at >= @now ORDER BY a.starts_at`, { p: pid, now: stamp() });
-    const latest = new Map();
-    for (const v of visits) if (!latest.has(v.clinic_id)) latest.set(v.clinic_id, v);
-    const followups = [...latest.values()].filter((v) => v.follow_up_due).map((v) => ({
-      visit_id: v.visit_id, due: v.follow_up_due, clinic_id: v.clinic_id, clinic_name: v.clinic_name, clinic_phone: v.clinic_phone,
-      doctor_name: v.doctor_name, reason: v.diagnosis, visit_date: v.visit_date,
-      booked: appointments.find((a) => a.clinic_id === v.clinic_id && a.starts_at.slice(0, 10) > v.visit_date) || null,
-    })).sort((a, b) => a.due.localeCompare(b.due));
-    res.json({ patient: p, today: ymd(), visits, appointments, followups });
+      WHERE a.patient_id = @p AND a.status IN ('booked', 'checked_in') AND a.starts_at >= @today ORDER BY a.starts_at`, { p: pid, today: `${ymd()} 00:00` });
+    const reminders = await t.all(`
+      SELECT f.follow_up_id, f.due_date, f.reason, f.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
+             d.name AS doctor_name, d.name_ar AS doctor_name_ar
+      FROM follow_up f JOIN clinic c ON c.clinic_id = f.clinic_id JOIN doctor d ON d.doctor_id = f.doctor_id
+      WHERE f.patient_id = @p AND f.status IN ('open', 'no_answer', 'reached')
+        AND NOT EXISTS (SELECT 1 FROM appointment a WHERE a.patient_id = f.patient_id AND a.clinic_id = f.clinic_id
+                        AND a.status = 'booked' AND a.starts_at >= @today)
+      ORDER BY f.due_date`, { p: pid, today: `${ymd()} 00:00` });
+    return { patient, profile: profile || null, today: ymd(), visits, appointments, reminders };
   });
 
-  route('get', '/api/me/access', 'patient', 'Clinics holding access, unused codes, revoked grants and the access log.', patientOnly, async (req, res) => {
-    res.json(await access.accessForPatient(db, req.user.patient_id));
+  route('get', '/api/me/visits/:id/print', ['patient'], 'One of my finalised consultations, formatted as a printable prescription.', async (req, t) => {
+    const out = await printable(t, 'v.visit_id = @id AND v.patient_id = @p', { id: id(req.params.id), p: req.user.patient_id });
+    if (!out) throw new HttpError(404, 'Prescription not found', { ar: 'الوصفة غير موجودة' });
+    return out;
   });
-  route('post', '/api/me/codes', 'patient', 'Generate a new one-time access code.', patientOnly, async (req, res) => {
-    res.status(201).json(await access.issueCode(db, req.user.patient_id));
+
+  route('get', '/api/me/access', ['patient'], 'My sharing: the active code, requests waiting for me, clinics with access, history and the access log.', async (req, t) => {
+    const p = { p: req.user.patient_id };
+    const code = await t.get(`
+      SELECT code_id, code, ${tsLocal('expires_at')} AS expires_local, extract(epoch FROM expires_at - now())::int AS seconds_left
+      FROM access_code WHERE patient_id = @p AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()
+      ORDER BY created_at DESC LIMIT 1`, p);
+    const requests = await t.all(`
+      SELECT r.request_id, r.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, maak_staff_name(r.requested_by) AS requested_by,
+             ${tsLocal('r.requested_at')} AS requested_at
+      FROM access_request r JOIN clinic c ON c.clinic_id = r.clinic_id
+      WHERE r.patient_id = @p AND r.status = 'pending' ORDER BY r.requested_at`, p);
+    const clinics = await t.all(`
+      SELECT g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, ${tsLocal('g.granted_at')} AS granted_at
+      FROM access_grant g JOIN clinic c ON c.clinic_id = g.clinic_id WHERE g.patient_id = @p AND g.revoked_at IS NULL ORDER BY g.granted_at`, p);
+    const history = await t.all(`
+      SELECT c.name AS clinic_name, c.name_ar AS clinic_name_ar, ${tsLocal('g.granted_at')} AS granted_at, ${tsLocal('g.revoked_at')} AS revoked_at
+      FROM access_grant g JOIN clinic c ON c.clinic_id = g.clinic_id WHERE g.patient_id = @p AND g.revoked_at IS NOT NULL
+      UNION ALL
+      SELECT c.name, c.name_ar, ${tsLocal('r.requested_at')}, NULL FROM access_request r JOIN clinic c ON c.clinic_id = r.clinic_id
+      WHERE r.patient_id = @p AND r.status = 'rejected' AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.request_id = r.request_id)
+      ORDER BY 3 DESC LIMIT 20`, p);
+    const log = await t.all(`
+      SELECT ${tsLocal('l.at')} AS at, l.action, c.name AS clinic_name, c.name_ar AS clinic_name_ar, maak_staff_name(l.user_id) AS by_name
+      FROM access_log l JOIN clinic c ON c.clinic_id = l.clinic_id WHERE l.patient_id = @p ORDER BY l.at DESC LIMIT 40`, p);
+    return { code: code || null, requests, clinics, history, log };
   });
-  route('post', '/api/me/codes/:grantId/cancel', 'patient', 'Cancel a code nobody has used yet.', patientOnly, async (req, res) => {
-    res.json({ cancelled: await access.cancelCode(db, req.user.patient_id, Number(req.params.grantId) || 0) });
+
+  route('post', '/api/me/codes', ['patient'], 'Generate a one-time access code (valid 10 minutes). Any earlier unused code is cancelled.', async (req, t) => {
+    await t.run(`UPDATE access_code SET cancelled_at = now() WHERE patient_id = @p AND used_at IS NULL AND cancelled_at IS NULL`, { p: req.user.patient_id });
+    for (let i = 0; i < 6; i++) {
+      const code = newCode();
+      const clash = await t.get('SELECT EXISTS (SELECT 1 FROM access_code WHERE code = @c) AS x', { c: code }); // RLS: only sees own codes
+      if (clash.x) continue;
+      try {
+        await t.run('SAVEPOINT c');
+        await t.run(`INSERT INTO access_code (patient_id, code, expires_at) VALUES (@p, @c, now() + make_interval(mins => @m))`,
+          { p: req.user.patient_id, c: code, m: CODE_MINUTES });
+        await t.run('RELEASE SAVEPOINT c');
+        return created({ code, minutes: CODE_MINUTES });
+      } catch (e) { await t.run('ROLLBACK TO SAVEPOINT c'); if (!/unique|duplicate/i.test(e.message)) throw e; }
+    }
+    throw new HttpError(503, 'Could not create a code. Try again.', { ar: 'تعذّر إنشاء رمز. حاول مجددًا.' });
   });
-  route('post', '/api/me/access/:clinicId/revoke', 'patient', 'Revoke a clinic’s access. It keeps only the visits it wrote.', patientOnly, async (req, res) => {
-    res.json({ revoked: await access.revokeClinic(db, req.user.patient_id, Number(req.params.clinicId) || 0) });
+
+  route('post', '/api/me/codes/:id/cancel', ['patient'], 'Cancel my unused code.', async (req, t) => {
+    const r = await t.run(`UPDATE access_code SET cancelled_at = now() WHERE code_id = @id AND patient_id = @p AND used_at IS NULL AND cancelled_at IS NULL`,
+      { id: id(req.params.id), p: req.user.patient_id });
+    return { cancelled: r.changes };
+  });
+
+  route('post', '/api/me/requests/:id', ['patient'], 'Approve ({approve:true}) or reject a clinic’s request for access.', async (req, t) => {
+    const r = await t.get('SELECT maak_decide_request(@id, @a) AS r', { id: id(req.params.id), a: req.body && req.body.approve === true });
+    if (r.r === 'not_found') throw new HttpError(404, 'Request not found', { ar: 'الطلب غير موجود' });
+    if (r.r === 'already_decided') throw new HttpError(409, 'You already answered this request', { ar: 'لقد أجبت على هذا الطلب من قبل' });
+    return { result: r.r };
+  });
+
+  route('post', '/api/me/access/:clinicId/revoke', ['patient'], 'Revoke a clinic’s access. It keeps only the records it wrote itself.', async (req, t) => {
+    const r = await t.get('SELECT maak_revoke(@c) AS n', { c: id(req.params.clinicId) });
+    return { revoked: r.n };
   });
 
   // ================================================================ API index (the "back end" link)
-  app.get(['/api', '/api/'], (req, res) => res.type('html').send(apiIndex(ROUTES, publicBase(req))));
+  app.get(['/api', '/api/'], (req, res) => res.type('html').send(apiIndex(INDEX, publicBase(req))));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   // ================================================================ database explorer
   app.use('/db', explorer.router(db, { onReset: () => seed(db) }));
 
   // ================================================================ front ends
-  app.use('/vendor/plex', express.static(path.dirname(require.resolve('@fontsource/ibm-plex-sans-arabic/package.json')), { maxAge: '30d' }));
   app.get('/patient/sw.js', (req, res, next) => { res.set('Service-Worker-Allowed', '/patient/'); next(); });
   app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
   app.get('/', (req, res) => res.type('html').send(landing(publicBase(req))));
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
-    const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
+    let status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
+    let extra = err.extra || {};
+    // A Row Level Security refusal from PostgreSQL is a permission error, not a crash.
+    if (status === 500 && /row-level security|permission denied/i.test(err.message || '')) {
+      status = 403; extra = { code: 'rls', ar: 'رفضت قاعدة البيانات هذه العملية لعدم وجود صلاحية' };
+      err.message = 'The database refused this: your account has no permission for it';
+    }
     if (status === 500) console.error(err);
-    res.status(status).json({ error: status === 500 ? 'Something went wrong on the server' : err.message, ...(err.extra || {}) });
+    res.status(status).json({ error: status === 500 ? 'Something went wrong on the server' : err.message, ...extra });
   });
 
   return app;
 }
 
 function publicBase(req) {
-  if (process.env.RENDER_EXTERNAL_URL) return process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '');
   const host = req.get('host') || 'localhost:3000';
   if (/^(localhost|127\.)/.test(host)) {
     const lan = lanUrls(host.split(':')[1] || 3000)[0];
@@ -438,61 +718,82 @@ function lanUrls(port) {
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PAGE_CSS = `<link rel="stylesheet" href="/shared.css"><style>
-  body{max-width:980px;margin:0 auto;padding:40px 24px 80px} h1{font-size:30px;margin:18px 0 6px}
-  .lead{color:var(--ink-2);font-size:18px;max-width:720px} .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin:28px 0}
+  body{max-width:1000px;margin:0 auto;padding:40px 16px 80px} h1{font-size:30px;margin:18px 0 6px} h2{margin-top:36px}
+  .lead{color:var(--ink-2);font-size:18px;max-width:720px} .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin:28px 0}
   .tile{display:block;padding:20px;text-decoration:none;color:inherit} .tile b{display:block;font-size:18px;color:var(--teal-ink);margin-bottom:4px}
-  .tile code,.mono{font-size:14px;color:var(--muted);word-break:break-all} table{width:100%;border-collapse:collapse;font-size:15px}
-  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top} th{font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-  .m{font-weight:700;font-size:13px;padding:2px 8px;border-radius:6px;background:var(--teal-soft);color:var(--teal-ink)} .m.POST{background:#fbf0dc;color:#7a4c0c} .m.PATCH{background:#eeeaf6;color:#5b4592}
+  .tile:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+  .tile code,.mono{font-size:14px;color:var(--muted);word-break:break-all} .table-wrap{overflow-x:auto} table{width:100%;border-collapse:collapse;font-size:15px}
+  th,td{text-align:start;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top} th{font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  .m{font-weight:700;font-size:13px;padding:2px 8px;border-radius:6px;background:var(--teal-soft);color:var(--teal-ink)} .m.POST,.m.PUT{background:#fbf0dc;color:#6e4510} .m.PATCH{background:#eeeaf6;color:#4f3b85}
 </style>`;
 
 function landing(base) {
+  const staffRows = STAFF.filter((s) => s[1] !== 'examiner').map(([email, role, name, clinic]) =>
+    `<tr><td>${esc(name)}</td><td>${role === 'assistant' ? 'Front desk' : 'Doctor'}</td><td>${clinic === 1 ? 'Nile Family Clinic' : 'Shams Cardiology Centre'}</td><td><code>${email}</code></td></tr>`).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Ma'ak — معك</title><link rel="icon" href="/patient/icons/icon-192.png">${PAGE_CSS}</head><body>
-  <a class="brand" href="/"><span class="mark">معك</span><span>Ma'ak</span></a>
-  <h1>Clinic appointments and a patient record that travels with the patient</h1>
-  <p class="lead">A working application: a PostgreSQL database, a REST back end with real logins, and two front ends. Every link below is live.</p>
-  <div class="tiles">
-    <a class="card tile" href="/clinic/"><b>Clinic app →</b>Front desk and doctor: day view, records, visit notes, follow-up calls, redeem a code.<br><code>${esc(base)}/clinic/</code></a>
-    <a class="card tile" href="/patient/"><b>Patient app →</b>Phone-first, installable: my record, follow-ups, access codes, revoke.<br><code>${esc(base)}/patient/</code></a>
+  <title>Ma'ak — معك</title><meta name="description" content="Ma'ak: electronic medical record for small outpatient clinics, with a patient-controlled record that travels with the patient.">
+  <link rel="icon" href="/patient/icons/icon-192.png">${PAGE_CSS}</head><body>
+  <header><a class="brand" href="/"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a></header>
+  <main>
+  <h1>An electronic medical record for small clinics, controlled by the patient</h1>
+  <p class="lead">A functional web application with a PostgreSQL database, a REST back end with real sign-in, and two front ends in English and Arabic. Every link below is live.</p>
+  <nav class="tiles" aria-label="Parts of the application">
+    <a class="card tile" href="/clinic/"><b>Clinic app →</b>Front desk and doctors: patients, records, consultations, prescriptions, schedule, queue, follow-ups, access requests.<br><code>${esc(base)}/clinic/</code></a>
+    <a class="card tile" href="/patient/"><b>Patient app →</b>Mobile-first: my record and prescriptions, reminders, access codes, approve or revoke clinics.<br><code>${esc(base)}/patient/</code></a>
     <a class="card tile" href="/api"><b>Back end (API) →</b>Every endpoint, its method and who may call it.<br><code>${esc(base)}/api</code></a>
-    <a class="card tile" href="/db"><b>Database →</b>Browse every table, its keys and rows, and run read-only SQL.<br><code>${esc(base)}/db</code></a>
-    <a class="card tile" href="${REPO_URL}"><b>Source code →</b>Schema, server, access rule and tests on GitHub.<br><code>${REPO_URL}</code></a>
-  </div>
-  <h2>Demo logins</h2>
-  <table class="card" style="margin-top:12px"><tr><th>Who</th><th>Sign in with</th></tr>
-  ${STAFF.filter((s) => s[1] !== 'examiner').map(([u, role, name]) => `<tr><td>${esc(name)} <span class="muted">— ${role}, ${u.startsWith('nile') ? 'Nile Family Clinic' : 'Shams Cardiology Centre'}</span></td><td><code>${u}</code> / <code>${STAFF_PASSWORD}</code></td></tr>`).join('')}
-  <tr><td>Any demo patient (e.g. Ahmed Samir)</td><td>phone <code>0100 214 7781</code> + PIN <code>${PATIENT_PIN}</code></td></tr>
-  <tr><td>Database explorer</td><td><code>examiner</code> / <code>${STAFF_PASSWORD}</code></td></tr></table>
-  <p class="muted small" style="margin-top:14px">New patients registered at a clinic get their own PIN, shown to the receptionist once.</p>
-  </body></html>`;
+    <a class="card tile" href="/db"><b>Database →</b>Every table, key and row; run read-only SQL as any user to see Row Level Security at work.<br><code>${esc(base)}/db</code></a>
+    <a class="card tile" href="${REPO_URL}"><b>Source code →</b>Schema with security policies, server, tests and documentation.<br><code>${REPO_URL}</code></a>
+  </nav>
+  <h2>Fictional demo accounts</h2>
+  <p>Password for every account: <code>${PASSWORD}</code></p>
+  <div class="table-wrap"><table class="card" style="margin-top:12px"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Clinic</th><th scope="col">Email</th></tr></thead><tbody>
+  ${staffRows}
+  <tr><td>Fatma Hassan (and 5 more patients)</td><td>Patient</td><td>—</td><td><code>fatma.hassan@patient.example</code></td></tr>
+  <tr><td>Database explorer</td><td>Examiner</td><td>—</td><td><code>examiner@maak.example</code></td></tr></tbody></table></div>
+  <p class="muted small" style="margin-top:14px">All people, clinics and records are invented for demonstration.</p>
+  </main></body></html>`;
 }
 
 function apiIndex(routes, base) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Ma'ak API</title><link rel="icon" href="/patient/icons/icon-192.png">${PAGE_CSS}</head><body>
-  <a class="brand" href="/"><span class="mark">معك</span><span>Ma'ak</span></a>
+  <header><a class="brand" href="/"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a></header>
+  <main>
   <h1>Back end — REST API</h1>
   <p class="lead">Node.js + Express over PostgreSQL. JSON in, JSON out. Sign in with <code>POST /api/auth/login</code> and send the token as
-  <code>Authorization: Bearer &lt;token&gt;</code>. The clinic or patient you act as comes from the token — never from the URL.</p>
+  <code>Authorization: Bearer &lt;token&gt;</code>. Your clinic, role and patient record come from the token, never from the request.
+  Each request runs as the restricted database role <code>maak_app</code>, so PostgreSQL Row Level Security filters every query.</p>
   <p style="margin-top:12px">Try it now: <a href="/api/health">${esc(base)}/api/health</a></p>
-  <table class="card" style="margin-top:20px"><tr><th>Method</th><th>Path</th><th>Who</th><th>What it does</th></tr>
-  ${routes.map((r) => `<tr><td><span class="m ${r.method}">${r.method}</span></td><td class="mono">${esc(r.path)}</td><td>${esc(r.role)}</td><td>${esc(r.desc)}</td></tr>`).join('')}
-  </table></body></html>`;
+  <div class="table-wrap"><table class="card" style="margin-top:20px"><thead><tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Who</th><th scope="col">What it does</th></tr></thead><tbody>
+  ${routes.map((r) => `<tr><td><span class="m ${r.method}">${r.method}</span></td><td class="mono">${esc(r.path)}</td><td>${esc(r.who)}</td><td>${esc(r.desc)}</td></tr>`).join('')}
+  </tbody></table></div></main></body></html>`;
 }
 
-module.exports = { createApp };
+// Open the database once per process (also used by the Vercel function in api/index.js).
+let ready = null;
+function getApp() {
+  if (!ready) {
+    ready = (async () => {
+      const db = await dbm.open();
+      if (await dbm.isEmpty(db)) { await seed(db); console.log('First run: loaded demo data.'); }
+      return createApp(db);
+    })();
+    ready.catch(() => { ready = null; });
+  }
+  return ready;
+}
+
+module.exports = { createApp, getApp };
 
 if (require.main === module) {
   (async () => {
-    const db = await dbm.open();
-    if (await dbm.isEmpty(db)) { await seed(db); console.log('First run: loaded demo data.'); }
+    const app = await getApp();
     const port = Number(process.env.PORT) || 3000;
-    createApp(db).listen(port, '0.0.0.0', async () => {
+    app.listen(port, '0.0.0.0', async () => {
       const lan = lanUrls(port);
-      console.log(`\n  Ma'ak — معك   (database: ${db.engine})\n`);
+      console.log(`\n  Ma'ak — معك\n`);
       console.log(`  Open:   http://localhost:${port}/`);
-      if (!process.env.RENDER && lan.length) {
+      if (lan.length && !process.env.RENDER) {
         console.log(`  Phone:  ${lan[0]}/patient/   (same Wi-Fi)\n`);
         console.log(await QRCode.toString(`${lan[0]}/patient/`, { type: 'terminal', small: true }));
       }

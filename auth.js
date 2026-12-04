@@ -1,11 +1,15 @@
 'use strict';
-// Logins and sessions. Passwords are hashed with scrypt; a session is a random
-// 256-bit token sent by the browser as "Authorization: Bearer <token>".
+// Sign-in and sessions. This is the only code that reads user_account and user_session
+// with full rights (like an authentication service); everything after sign-in runs under
+// Row Level Security as the user (db.as).
+//
+// Passwords are hashed with scrypt. A session is a random 256-bit token the browser sends as
+// "Authorization: Bearer <token>"; the database stores only its SHA-256.
 
 const crypto = require('crypto');
-const { stamp } = require('./time');
 
 const SESSION_DAYS = 14;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16);
@@ -20,54 +24,42 @@ function checkPassword(password, stored) {
   return crypto.timingSafeEqual(key, Buffer.from(keyHex, 'hex'));
 }
 
-// Patients sign in with phone number + a 6-digit PIN the clinic gives them.
-function newPin() {
-  return String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+// A first password for a patient registered at the front desk, shown once. No 0/O/1/l/I.
+function newPassword() {
+  const A = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < 10; i++) s += A[crypto.randomInt(A.length)];
+  return `${s.slice(0, 5)}-${s.slice(5)}`;
 }
 
-const digits = (s) => String(s || '').replace(/\D/g, '');
+const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
+const DUMMY = hashPassword('timing-equaliser');
+
+async function login(db, email, password) {
+  const e = String(email || '').trim().toLowerCase();
+  if (!EMAIL.test(e) || !password) return null;
+  const u = await db.get('SELECT * FROM user_account WHERE email = @e', { e });
+  const ok = checkPassword(password, u ? u.password_hash : DUMMY); // same work whether or not the email exists
+  return u && ok ? u : null;
+}
 
 async function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  const expires = new Date(Date.now() + SESSION_DAYS * 86400000);
-  await db.run('INSERT INTO user_session (token, user_id, created_at, expires_at) VALUES (@t, @u, @c, @e)',
-    { t: token, u: userId, c: stamp(), e: stamp(expires) });
+  await db.run(`INSERT INTO user_session (token_hash, user_id, expires_at)
+                VALUES (@h, @u, now() + make_interval(days => @d))`, { h: sha(token), u: userId, d: SESSION_DAYS });
   return token;
 }
 
 async function userForToken(db, token) {
-  if (!token) return null;
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
   return (await db.get(`
-    SELECT u.user_id, u.username, u.role, u.display_name, u.clinic_id, u.doctor_id, u.patient_id
+    SELECT u.user_id, u.email, u.role, u.display_name, u.clinic_id, u.doctor_id, u.patient_id
     FROM user_session s JOIN user_account u ON u.user_id = s.user_id
-    WHERE s.token = @t AND s.expires_at > @now
-  `, { t: token, now: stamp() })) || null;
+    WHERE s.token_hash = @h AND s.expires_at > now()`, { h: sha(token) })) || null;
 }
 
-async function loginStaff(db, username, password) {
-  const u = await db.get(`SELECT * FROM user_account WHERE lower(username) = lower(@n) AND role <> 'patient'`, { n: String(username || '').trim() });
-  return u && checkPassword(password, u.password_hash) ? u : null;
+async function endSession(db, token) {
+  if (token) await db.run('DELETE FROM user_session WHERE token_hash = @h', { h: sha(token) });
 }
 
-async function loginPatient(db, phone, pin) {
-  const d = digits(phone);
-  if (d.length < 6) return null;
-  const rows = await db.all(`
-    SELECT u.* FROM user_account u JOIN patient p ON p.patient_id = u.patient_id
-    WHERE u.role = 'patient' AND regexp_replace(p.phone, '\\D', '', 'g') = @d
-  `, { d });
-  return rows.find((u) => checkPassword(String(pin || '').trim(), u.password_hash)) || null;
-}
-
-// Creates (or resets) the login of a patient. Returns the new PIN — shown once.
-async function issuePatientPin(db, patient, pin = newPin()) {
-  const hash = hashPassword(pin);
-  await db.run(`
-    INSERT INTO user_account (username, password_hash, role, display_name, patient_id)
-    VALUES (@u, @h, 'patient', @n, @p)
-    ON CONFLICT (patient_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, display_name = EXCLUDED.display_name
-  `, { u: `patient-${patient.patient_id}`, h: hash, n: patient.name, p: patient.patient_id });
-  return pin;
-}
-
-module.exports = { hashPassword, checkPassword, newPin, createSession, userForToken, loginStaff, loginPatient, issuePatientPin, digits };
+module.exports = { hashPassword, checkPassword, newPassword, login, createSession, userForToken, endSession, EMAIL };

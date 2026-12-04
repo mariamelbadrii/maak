@@ -1,15 +1,39 @@
 'use strict';
 // Database access. One interface over two engines:
-//   * DATABASE_URL set  -> a real PostgreSQL server (production: Render Postgres)
+//   * DATABASE_URL set  -> a real PostgreSQL server (production: Neon or Supabase, free plans)
 //   * otherwise         -> PGlite, the same PostgreSQL compiled to WebAssembly, stored in ./data
 //                          (laptop demo and tests — nothing to install)
 //
 // Queries use named parameters: `WHERE patient_id = @patient`, called with { patient: 3 }.
+//
+// db.as(userId, fn) runs fn inside one transaction as the restricted role maak_app, with
+// maak.uid set to the signed-in user: PostgreSQL Row Level Security then decides what that
+// user can read and change (see schema.sql). Every API request runs this way.
 
 const fs = require('fs');
 const path = require('path');
 
 const SCHEMA = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+const SCHEMA_VERSION = '2';
+
+// Every table any version created; dropped when the schema version changes (demo data is re-seeded).
+const ALL_TABLES = ['access_log', 'access_grant', 'access_request', 'code_attempt', 'access_code', 'follow_up',
+  'follow_up_call', 'prescription', 'visit_private_note', 'visit_clinical', 'visit', 'appointment', 'user_session',
+  'user_account', 'patient_profile', 'patient', 'doctor', 'clinic', 'maak_meta'];
+
+const PREPARE = `
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maak_app') THEN CREATE ROLE maak_app NOLOGIN; END IF;
+  IF NOT pg_has_role(current_user, 'maak_app', 'MEMBER') THEN EXECUTE format('GRANT maak_app TO %I', current_user); END IF;
+END $$;
+DROP TABLE IF EXISTS ${ALL_TABLES.join(', ')} CASCADE;
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_proc p
+           WHERE p.proname LIKE 'maak\_%' AND p.pronamespace = 'public'::regnamespace LOOP
+    EXECUTE 'DROP FUNCTION ' || r.sig || ' CASCADE';
+  END LOOP;
+END $$;
+`;
 
 // '@name' -> '$n'. Repeated names reuse the same placeholder.
 function compile(sql, params) {
@@ -24,8 +48,9 @@ function compile(sql, params) {
   return { text, values: names.map((n) => (params[n] === undefined ? null : params[n])) };
 }
 
-function wrap(runQuery) {
+function wrap(runQuery, runExec) {
   const api = {
+    async exec(sql) { return runExec ? runExec(sql) : runQuery(sql, []); },
     async all(sql, params) { const { text, values } = compile(sql, params); return (await runQuery(text, values)).rows; },
     async get(sql, params) { return (await api.all(sql, params))[0]; },
     async run(sql, params) {
@@ -36,6 +61,10 @@ function wrap(runQuery) {
   };
   return api;
 }
+
+// Optional "run as this user" for the explorer: same role and setting the API uses.
+const asUser = (uid) => (Number.isInteger(Number(uid)) && Number(uid) > 0
+  ? `SET LOCAL ROLE maak_app; SELECT set_config('maak.uid', '${Number(uid)}', true);` : '');
 
 async function open({ url = process.env.DATABASE_URL, dir } = {}) {
   let db;
@@ -52,25 +81,26 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
     const pool = new Pool({
       connectionString: clean,
       ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false },
-      max: 5,
+      max: Number(process.env.DB_POOL_MAX) || (process.env.VERCEL ? 1 : 5),
     });
     db = wrap((t, v) => pool.query(t, v));
     db.engine = 'postgres';
     db.exec = (sql) => pool.query(sql);
-    db.tx = async (fn) => {
+    db.tx = async (fn, setup) => {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        const out = await fn(wrap((t, v) => client.query(t, v)));
+        if (setup) await client.query(setup);
+        const out = await fn(wrap((t, v) => client.query(t, v), (sql) => client.query(sql)));
         await client.query('COMMIT');
         return out;
-      } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+      } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
     };
     // Read-only query for the database explorer.
-    db.readOnly = async (sql) => {
+    db.readOnly = async (sql, uid) => {
       const client = await pool.connect();
       try {
-        await client.query("BEGIN READ ONLY; SET LOCAL statement_timeout = '4s'");
+        await client.query("BEGIN READ ONLY; SET LOCAL statement_timeout = '4s'; " + asUser(uid));
         const r = await client.query(sql);
         await client.query('ROLLBACK');
         return r;
@@ -88,21 +118,51 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
     db = wrap((t, v) => serial(() => lite.query(t, v)));
     db.engine = 'pglite';
     db.exec = (sql) => serial(() => lite.exec(sql));
-    db.tx = (fn) => serial(() => lite.transaction((tx) => fn(wrap((t, v) => tx.query(t, v)))));
-    db.readOnly = (sql) => serial(() => lite.transaction(async (tx) => {
-      await tx.exec('SET TRANSACTION READ ONLY');
+    db.tx = (fn, setup) => serial(() => lite.transaction(async (tx) => {
+      if (setup) await tx.exec(setup);
+      return fn(wrap((t, v) => tx.query(t, v), (sql) => tx.exec(sql)));
+    }));
+    db.readOnly = (sql, uid) => serial(() => lite.transaction(async (tx) => {
+      await tx.exec('SET TRANSACTION READ ONLY; ' + asUser(uid));
       const r = await tx.query(sql);
       await tx.rollback();
       return r;
     }));
     db.close = () => lite.close();
   }
-  await db.exec(SCHEMA);
+  // Run fn as the signed-in user, under Row Level Security.
+  db.as = (userId, fn) => {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) throw new Error('db.as needs a user id');
+    return db.tx(fn, `SET LOCAL ROLE maak_app; SELECT set_config('maak.uid', '${uid}', true); SET LOCAL statement_timeout = '8s';`);
+  };
+  await migrate(db);
   return db;
+}
+
+// Create the schema, or rebuild it when its version changed. Safe when two servers start at once.
+async function migrate(db) {
+  let current = null;
+  try { current = (await db.get(`SELECT value FROM maak_meta WHERE key = 'schema_version'`))?.value || null; } catch { /* no schema yet */ }
+  if (current === SCHEMA_VERSION) return false;
+  await db.tx(async (t) => {
+    await t.run('SELECT pg_advisory_xact_lock(724655)');
+    let again = null;
+    try {
+      await t.run('SAVEPOINT probe');
+      again = (await t.get(`SELECT value FROM maak_meta WHERE key = 'schema_version'`))?.value || null;
+      await t.run('RELEASE SAVEPOINT probe');
+    } catch { await t.run('ROLLBACK TO SAVEPOINT probe'); }
+    if (again === SCHEMA_VERSION) return;
+    await t.exec(PREPARE);
+    await t.exec(SCHEMA);
+    await t.run(`INSERT INTO maak_meta (key, value) VALUES ('schema_version', @v)`, { v: SCHEMA_VERSION });
+  });
+  return true;
 }
 
 async function isEmpty(db) {
   return (await db.get('SELECT COUNT(*)::int AS n FROM clinic')).n === 0;
 }
 
-module.exports = { open, isEmpty, compile };
+module.exports = { open, isEmpty, compile, SCHEMA_VERSION };

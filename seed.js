@@ -1,101 +1,126 @@
 'use strict';
-// Demo data. Dates are relative to "today" so the day view and the call list
-// are always live. Reset from the database explorer (/db) or `npm run reset`.
+// Fictional demonstration data. Every person, clinic, phone number and email here is invented.
+// Dates are relative to "today", so the schedule and the call list are always live.
+// Reset from the database explorer (/db) or with `npm run reset`.
 //
-// Clinical content is illustrative. The prescription doses below are common
-// standard adult regimens and are the ONLY doses in the system — the app never
-// suggests a dose; doctors type them.
+// Clinical content is illustrative. The prescription doses below are common standard adult
+// regimens and are the ONLY doses in the system — the app never suggests a dose; doctors type them.
 //
-// Demo logins (also listed on the sign-in page):
-//   staff     nile.reception · nile.mona · nile.karim · shams.reception · shams.hesham   password maak2026
-//   patients  phone number + PIN 123456
-//   examiner  examiner / maak2026  — read-only database explorer at /db
+// Accounts (password for all: Maak#2026)
+//   Nile Family Clinic       nadia@nile-clinic.example (front desk)
+//                            dr.mona@nile-clinic.example, dr.karim@nile-clinic.example (doctors)
+//   Shams Cardiology Centre  samar@shams-cardio.example (front desk)
+//                            dr.hesham@shams-cardio.example (doctor)
+//   Patients                 e.g. fatma.hassan@patient.example, ahmed.samir@patient.example
+//   Database explorer        examiner@maak.example (read-only, /db)
 
-const { ymd, addDays } = require('./time');
+const { ymd, addDays, stamp } = require('./time');
 const { hashPassword } = require('./auth');
 
-const STAFF_PASSWORD = 'maak2026';
-const PATIENT_PIN = '123456';
+const PASSWORD = 'Maak#2026';
 
 const CLINICS = [
-  [1, 'Nile Family Clinic', 'Maadi, Cairo', '02 2358 4410'],
-  [2, 'Shams Cardiology Centre', 'Heliopolis, Cairo', '02 2417 9063'],
+  [1, 'Nile Family Clinic', 'عيادة النيل للأسرة', 'Maadi, Cairo', '02 2358 4410'],
+  [2, 'Shams Cardiology Centre', 'مركز شمس لأمراض القلب', 'Heliopolis, Cairo', '02 2417 9063'],
 ];
 const DOCTORS = [
-  [1, 1, 'Dr. Mona Fathy', 'Family Medicine'],
-  [2, 1, 'Dr. Karim Adel', 'Internal Medicine'],
-  [3, 2, 'Dr. Hesham Nassar', 'Cardiology'],
+  [1, 1, 'Dr. Mona Fathy', 'د. منى فتحي', 'Family Medicine'],
+  [2, 1, 'Dr. Karim Adel', 'د. كريم عادل', 'Internal Medicine'],
+  [3, 2, 'Dr. Hesham Nassar', 'د. هشام نصار', 'Cardiology'],
 ];
+// id, name, Arabic name, phone, email, date of birth, sex, home clinic
 const PATIENTS = [
-  [1, 'Ahmed Samir', 'أحمد سمير', '0100 214 7781', '1968-03-14', 'M', 1],
-  [2, 'Fatma Hassan', 'فاطمة حسن', '0122 509 3316', '1979-09-02', 'F', 1],
-  [3, 'Youssef Ibrahim', 'يوسف إبراهيم', '0111 830 4529', '1995-06-21', 'M', 1],
-  [4, 'Nour El-Sayed', 'نور السيد', '0106 772 1904', '1990-12-08', 'F', 1],
-  [5, 'Mahmoud Abdel-Rahman', 'محمود عبد الرحمن', '0127 345 8860', '1955-01-30', 'M', 2],
-  [6, 'Salma Mostafa', 'سلمى مصطفى', '0155 618 2047', '1986-04-17', 'F', 1],
+  [1, 'Ahmed Samir', 'أحمد سمير', '0100 214 7781', 'ahmed.samir@patient.example', '1968-03-14', 'M', 1],
+  [2, 'Fatma Hassan', 'فاطمة حسن', '0122 509 3316', 'fatma.hassan@patient.example', '1979-09-02', 'F', 1],
+  [3, 'Youssef Ibrahim', 'يوسف إبراهيم', '0111 830 4529', 'youssef.ibrahim@patient.example', '1995-06-21', 'M', 1],
+  [4, 'Nour El-Sayed', 'نور السيد', '0106 772 1904', 'nour.elsayed@patient.example', '1990-12-08', 'F', 1],
+  [5, 'Mahmoud Abdel-Rahman', 'محمود عبد الرحمن', '0127 345 8860', 'mahmoud.abdelrahman@patient.example', '1955-01-30', 'M', 2],
+  [6, 'Salma Mostafa', 'سلمى مصطفى', '0155 618 2047', 'salma.mostafa@patient.example', '1986-04-17', 'F', 1],
 ];
+// email, role, display name, clinic, doctor
 const STAFF = [
-  ['nile.reception', 'assistant', 'Nadia (front desk)', 1, null],
-  ['nile.mona', 'doctor', 'Dr. Mona Fathy', 1, 1],
-  ['nile.karim', 'doctor', 'Dr. Karim Adel', 1, 2],
-  ['shams.reception', 'assistant', 'Samar (front desk)', 2, null],
-  ['shams.hesham', 'doctor', 'Dr. Hesham Nassar', 2, 3],
-  ['examiner', 'examiner', 'Examiner (read-only database)', null, null],
+  ['nadia@nile-clinic.example', 'assistant', 'Nadia Kamel', 1, null],
+  ['dr.mona@nile-clinic.example', 'doctor', 'Dr. Mona Fathy', 1, 1],
+  ['dr.karim@nile-clinic.example', 'doctor', 'Dr. Karim Adel', 1, 2],
+  ['samar@shams-cardio.example', 'assistant', 'Samar Fouad', 2, null],
+  ['dr.hesham@shams-cardio.example', 'doctor', 'Dr. Hesham Nassar', 2, 3],
+  ['examiner@maak.example', 'examiner', 'Examiner (read-only database)', null, null],
 ];
 
+const PROFILES = {
+  1: ['No known drug allergies', 'Essential hypertension', 'Amlodipine 5 mg once daily; Bisoprolol 2.5 mg once daily', 'Smoker. Brother had a myocardial infarction last year.'],
+  2: ['Sulfonamides — rash', 'Type 2 diabetes mellitus', 'Metformin 500 mg twice daily with meals', 'Two uncomplicated pregnancies.'],
+  3: ['No known drug allergies', null, null, 'No significant past history.'],
+  4: ['Latex — contact dermatitis', null, null, null],
+  5: ['No known drug allergies', 'Stable angina (under investigation); raised cholesterol', 'Atorvastatin 20 mg once daily at night', 'Retired. Ex-smoker.'],
+  6: ['No known drug allergies', 'Chronic lower back pain', 'Omeprazole 20 mg once daily before breakfast (short course)', null],
+};
+
+// rx: drug, dose, route, frequency, duration, instructions
 function visits(d) {
   return [
     // Ahmed Samir: hypertension at Nile, referred to Shams (and gave Shams access)
     { id: 1, patient: 1, clinic: 1, doctor: 2, date: d(-140),
-      complaint: 'Morning headaches for two weeks', diagnosis: 'Essential hypertension (new diagnosis)',
+      complaint: 'Morning headaches for two weeks', examination: 'BP 158/96 and 156/94 (two readings). Pulse 78 regular. BMI 29.',
+      diagnosis: 'Essential hypertension (new diagnosis)', plan: 'Start amlodipine. Reduce salt, walk daily. Review in 6 weeks.',
       private_note: 'Smokes ~10/day; asked us not to mention it in front of his son. Worried about medicine cost — prefers local generics.',
       summary: 'New diagnosis of essential hypertension. BP 158/96 on two readings. Started amlodipine. Lifestyle advice given.',
-      follow_up: null, rx: [['Amlodipine', '5 mg', 'Once daily', 30]] },
+      rx: [['Amlodipine', '5 mg', 'Oral', 'Once daily', '30 days', null]] },
     { id: 2, patient: 1, clinic: 1, doctor: 2, date: d(-95),
-      complaint: 'Hypertension review', diagnosis: 'Essential hypertension — controlled',
+      complaint: 'Hypertension review', examination: 'BP 134/84. No ankle swelling.',
+      diagnosis: 'Essential hypertension — controlled', plan: 'Continue amlodipine. Review in 3 months.',
       private_note: 'Still smoking. Discussed quitting; not ready. Revisit next time.',
       summary: 'BP 134/84 on amlodipine 5 mg. Tolerating well. Continue.',
-      follow_up: null, rx: [['Amlodipine', '5 mg', 'Once daily', 90]] },
+      rx: [['Amlodipine', '5 mg', 'Oral', 'Once daily', '90 days', null]] },
     { id: 3, patient: 1, clinic: 1, doctor: 2, date: d(-20),
-      complaint: 'Intermittent palpitations, worse on stairs', diagnosis: 'Palpitations — for cardiology assessment',
+      complaint: 'Intermittent palpitations, worse on stairs', examination: 'Pulse 84, irregular at times. BP 138/86. ECG: sinus rhythm, no acute changes.',
+      diagnosis: 'Palpitations — for cardiology assessment', plan: 'Refer to cardiology. Continue amlodipine.',
       private_note: 'Anxious since his brother’s MI last year. Reassured. Family history may be driving symptoms.',
       summary: 'Palpitations for 1 month. ECG in clinic: sinus rhythm, no acute changes. Referred to cardiology. Remains on amlodipine 5 mg.',
-      follow_up: d(4), rx: [['Amlodipine', '5 mg', 'Once daily', 30]] },
+      follow_up: [d(4), 'Review after cardiology assessment'], rx: [['Amlodipine', '5 mg', 'Oral', 'Once daily', '30 days', null]] },
     // Written by Shams. Nile holds no grant, so Nile never sees this one.
     { id: 4, patient: 1, clinic: 2, doctor: 3, date: d(-9),
-      complaint: 'Palpitations (referred by Nile Family Clinic)', diagnosis: 'Benign ectopic beats',
+      complaint: 'Palpitations (referred by Nile Family Clinic)', examination: 'Holter: occasional ventricular ectopics, no sustained arrhythmia. Echo: normal.',
+      diagnosis: 'Benign ectopic beats', plan: 'Start bisoprolol for symptom control. Avoid excess caffeine.',
       private_note: 'Holter arranged privately via a colleague — not billed through the centre.',
       summary: 'Holter: occasional ventricular ectopics, no sustained arrhythmia. Echo normal. Started bisoprolol for symptom control.',
-      follow_up: null, rx: [['Bisoprolol', '2.5 mg', 'Once daily', 30]] },
+      rx: [['Bisoprolol', '2.5 mg', 'Oral', 'Once daily', '30 days', null]] },
     // Fatma Hassan: type 2 diabetes
     { id: 5, patient: 2, clinic: 1, doctor: 1, date: d(-110),
-      complaint: 'Thirst and frequent urination', diagnosis: 'Type 2 diabetes mellitus (new diagnosis)',
+      complaint: 'Thirst and frequent urination', examination: 'Fasting glucose 168 mg/dL, HbA1c 7.6%. BMI 31.',
+      diagnosis: 'Type 2 diabetes mellitus (new diagnosis)', plan: 'Start metformin. Diet advice for patient and family. HbA1c in 3 months.',
       private_note: 'Husband does the shopping; diet advice should go to both of them.',
       summary: 'New type 2 diabetes. Fasting glucose 168 mg/dL, HbA1c 7.6%. Started metformin. Diet advice given.',
-      follow_up: null, rx: [['Metformin', '500 mg', 'Twice daily with meals', 90]] },
+      rx: [['Metformin', '500 mg', 'Oral', 'Twice daily', '90 days', 'With meals']] },
     { id: 6, patient: 2, clinic: 1, doctor: 1, date: d(-19),
-      complaint: 'Diabetes review', diagnosis: 'Type 2 diabetes mellitus — improving',
+      complaint: 'Diabetes review', examination: 'HbA1c 7.0%. Feet: sensation normal, pulses present.',
+      diagnosis: 'Type 2 diabetes mellitus — improving', plan: 'Continue metformin. Repeat HbA1c in 3 months.',
       private_note: 'Admits skipping evening dose during busy weeks.',
       summary: 'HbA1c 7.0%. No hypoglycaemia. Continue metformin. Repeat HbA1c in 3 months.',
-      follow_up: d(2), rx: [['Metformin', '500 mg', 'Twice daily with meals', 90]] },
+      follow_up: [d(-2), 'Diabetes review — HbA1c result'], rx: [['Metformin', '500 mg', 'Oral', 'Twice daily', '90 days', 'With meals']] },
     // Youssef Ibrahim: acute visit
     { id: 7, patient: 3, clinic: 1, doctor: 1, date: d(-8),
-      complaint: 'Sore throat and fever for 3 days', diagnosis: 'Acute tonsillitis',
+      complaint: 'Sore throat and fever for 3 days', examination: 'Temp 38.4 °C. Exudate on both tonsils. Tender neck nodes.',
+      diagnosis: 'Acute tonsillitis', plan: 'Antibiotic course and paracetamol. Fluids and rest. Return if worse.',
       private_note: 'Needs a sick note for work — given 3 days.',
       summary: 'Acute tonsillitis, temp 38.4 °C, exudate on both tonsils. Antibiotic course and paracetamol.',
-      follow_up: d(-1), rx: [['Amoxicillin', '500 mg', 'Three times daily', 7], ['Paracetamol', '500 mg', 'Every 6 hours if needed', 5]] },
+      follow_up: [d(-1), 'Check tonsillitis has settled'],
+      rx: [['Amoxicillin', '500 mg', 'Oral', 'Three times daily', '7 days', 'Complete the course'],
+        ['Paracetamol', '500 mg', 'Oral', 'Every 6 hours if needed', '5 days', 'For fever or pain']] },
     // Salma Mostafa: dyspepsia
     { id: 8, patient: 6, clinic: 1, doctor: 2, date: d(-16),
-      complaint: 'Epigastric burning after meals', diagnosis: 'Dyspepsia',
+      complaint: 'Epigastric burning after meals', examination: 'Mild epigastric tenderness. No masses. No weight loss.',
+      diagnosis: 'Dyspepsia', plan: 'Stop ibuprofen. Short proton-pump-inhibitor course. Review if not settled.',
       private_note: 'Taking ibuprofen most days for back pain — not on her list. Advised to stop.',
       summary: 'Dyspepsia, likely NSAID-related. Advised to stop ibuprofen. Short PPI course.',
-      follow_up: d(5), rx: [['Omeprazole', '20 mg', 'Once daily before breakfast', 14]] },
+      follow_up: [d(5), 'Dyspepsia review'], rx: [['Omeprazole', '20 mg', 'Oral', 'Once daily', '14 days', 'Before breakfast']] },
     // Mahmoud Abdel-Rahman: Shams' own patient
     { id: 9, patient: 5, clinic: 2, doctor: 3, date: d(-25),
-      complaint: 'Chest tightness on exertion', diagnosis: 'Stable angina — under investigation',
+      complaint: 'Chest tightness on exertion', examination: 'BP 142/88. Heart sounds normal. ECG: no acute changes. LDL raised.',
+      diagnosis: 'Stable angina — under investigation', plan: 'Start atorvastatin. Stress test planned.',
       private_note: 'Declined stress test for now (cost). Daughter will pay next month.',
       summary: 'Exertional chest tightness. ECG: no acute changes. Lipids raised. Started atorvastatin; stress test planned.',
-      follow_up: d(3), rx: [['Atorvastatin', '20 mg', 'Once daily at night', 30]] },
+      follow_up: [d(3), 'Stress test result'], rx: [['Atorvastatin', '20 mg', 'Oral', 'Once daily', '30 days', 'At night']] },
   ];
 }
 
@@ -103,69 +128,90 @@ async function seed(db) {
   const today = ymd();
   const d = (n) => addDays(today, n);
   const at = (n, hhmm) => `${d(n)} ${hhmm}`;
-  const staffHash = hashPassword(STAFF_PASSWORD);
-  const pinHashes = PATIENTS.map(() => hashPassword(PATIENT_PIN));
+  const hash = hashPassword(PASSWORD);
+  const now = stamp();
 
   await db.tx(async (t) => {
-    await t.run(`TRUNCATE follow_up_call, access_log, user_session, user_account, prescription, access_grant,
-                 visit, appointment, patient, doctor, clinic RESTART IDENTITY CASCADE`);
+    await t.run(`TRUNCATE access_log, access_grant, access_request, code_attempt, access_code, follow_up, prescription,
+                 visit_private_note, visit_clinical, visit, appointment, user_session, user_account, patient_profile,
+                 patient, doctor, clinic RESTART IDENTITY CASCADE`);
 
-    for (const [id, name, area, phone] of CLINICS) {
-      await t.run('INSERT INTO clinic (clinic_id, name, area, phone) VALUES (@id, @name, @area, @phone)', { id, name, area, phone });
+    for (const [id, name, ar, area, phone] of CLINICS) {
+      await t.run('INSERT INTO clinic (clinic_id, name, name_ar, area, phone) VALUES (@id, @name, @ar, @area, @phone)', { id, name, ar, area, phone });
     }
-    for (const [id, clinic, name, specialty] of DOCTORS) {
-      await t.run('INSERT INTO doctor (doctor_id, clinic_id, name, specialty) VALUES (@id, @clinic, @name, @specialty)', { id, clinic, name, specialty });
+    for (const [id, clinic, name, ar, specialty] of DOCTORS) {
+      await t.run('INSERT INTO doctor (doctor_id, clinic_id, name, name_ar, specialty) VALUES (@id, @clinic, @name, @ar, @specialty)', { id, clinic, name, ar, specialty });
     }
-    for (const [id, name, ar, phone, dob, sex, home] of PATIENTS) {
-      await t.run(`INSERT INTO patient (patient_id, name, name_ar, phone, date_of_birth, sex, home_clinic_id)
-                   VALUES (@id, @name, @ar, @phone, @dob, @sex, @home)`, { id, name, ar, phone, dob, sex, home });
-    }
-    for (const v of visits(d)) {
-      await t.run(`INSERT INTO visit (visit_id, patient_id, clinic_id, doctor_id, visit_date, complaint, diagnosis,
-                                      private_note, shareable_summary, follow_up_due)
-                   VALUES (@id, @patient, @clinic, @doctor, @date, @complaint, @diagnosis, @private_note, @summary, @follow_up)`,
-      { id: v.id, patient: v.patient, clinic: v.clinic, doctor: v.doctor, date: v.date, complaint: v.complaint,
-        diagnosis: v.diagnosis, private_note: v.private_note, summary: v.summary, follow_up: v.follow_up });
-      for (const [drug, dose, frequency, days] of v.rx) {
-        await t.run('INSERT INTO prescription (visit_id, drug, dose, frequency, days) VALUES (@v, @drug, @dose, @frequency, @days)',
-          { v: v.id, drug, dose, frequency, days });
-      }
+    for (const [id, name, ar, phone, email, dob, sex, home] of PATIENTS) {
+      await t.run(`INSERT INTO patient (patient_id, name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
+                   VALUES (@id, @name, @ar, @phone, @email, @dob, @sex, @home, @c)`, { id, name, ar, phone, email, dob, sex, home, c: `${d(-200)} 10:00` });
+      const p = PROFILES[id];
+      await t.run(`INSERT INTO patient_profile (patient_id, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
+                   VALUES (@id, @a, @c, @m, @h, @at, 'Seed data')`, { id, a: p[0], c: p[1], m: p[2], h: p[3], at: now });
     }
 
     const appts = [
-      // Nile, today
-      [6, 2, 1, at(0, '09:30'), 15, 'Dyspepsia review', 'completed'],
-      [2, 1, 1, at(0, '10:00'), 15, 'Diabetes review', 'cancelled', 'Patient request', 'Nadia (front desk)', `${d(-1)} 16:40`],
-      [4, 1, 1, at(0, '10:30'), 20, 'Skin rash', 'booked'],
-      [3, 1, 1, at(0, '11:15'), 15, 'Still has cough', 'walk_in'],
-      [5, 2, 1, at(0, '12:00'), 15, 'Second opinion — blood pressure', 'booked'],
-      [1, 2, 1, at(0, '18:30'), 15, 'Blood pressure check', 'cancelled', 'Rescheduled', 'Nadia (front desk)', `${d(-2)} 11:05`],
-      // Nile, future — Ahmed is booked, so he drops off the call list automatically
-      [1, 2, 1, at(3, '11:00'), 15, 'Hypertension review', 'booked'],
-      // Shams, today
-      [5, 3, 2, at(0, '17:00'), 20, 'Angina follow-up', 'booked'],
-      [1, 3, 2, at(0, '17:30'), 15, 'Bisoprolol review', 'booked'],
+      // patient, doctor, clinic, starts, minutes, reason, status, walk-in, checked in, cancel reason/by/at
+      [6, 2, 1, at(0, '09:30'), 15, 'Dyspepsia review', 'completed', false, at(0, '09:24')],
+      [2, 1, 1, at(0, '10:00'), 15, 'Diabetes review', 'cancelled', false, null, 'Patient request', 'Nadia Kamel', `${d(-1)} 16:40`],
+      [4, 1, 1, at(0, '10:30'), 20, 'Skin rash', 'booked', false],
+      [3, 1, 1, at(0, '11:15'), 15, 'Still has cough', 'checked_in', true, at(0, '11:02')],
+      [5, 2, 1, at(0, '12:00'), 15, 'Second opinion — blood pressure', 'booked', false],
+      [1, 2, 1, at(0, '18:30'), 15, 'Blood pressure check', 'cancelled', false, null, 'Rescheduled', 'Nadia Kamel', `${d(-2)} 11:05`],
+      [1, 2, 1, at(3, '11:00'), 15, 'Hypertension review', 'booked', false],
+      [5, 3, 2, at(0, '17:00'), 20, 'Angina follow-up', 'booked', false],
+      [1, 3, 2, at(0, '17:30'), 15, 'Bisoprolol review', 'booked', false],
     ];
-    for (const [patient, doctor, clinic, starts, dur, reason, status, cr, cb, ca] of appts) {
-      await t.run(`INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, status, cancel_reason, cancelled_by, cancelled_at)
-                   VALUES (@patient, @doctor, @clinic, @starts, @dur, @reason, @status, @cr, @cb, @ca)`,
-      { patient, doctor, clinic, starts, dur, reason, status, cr: cr || null, cb: cb || null, ca: ca || null });
+    for (const [patient, doctor, clinic, starts, dur, reason, status, walk, cin, cr, cb, ca] of appts) {
+      await t.run(`INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, status, is_walk_in,
+                                            checked_in_at, completed_at, cancel_reason, cancelled_by, cancelled_at, created_by)
+                   VALUES (@patient, @doctor, @clinic, @starts, @dur, @reason, @status, @walk, @cin, @done, @cr, @cb, @ca, 'Seed data')`,
+      { patient, doctor, clinic, starts, dur, reason, status, walk, cin: cin || null, done: status === 'completed' ? `${starts.slice(0, 10)} 09:41` : null,
+        cr: cr || null, cb: cb || null, ca: ca || null });
     }
 
-    // The pre-redeemed grant: Ahmed gave Shams access 12 days ago.
-    await t.run(`INSERT INTO access_grant (patient_id, code, created_at, redeemed_by_clinic_id, redeemed_at, revoked)
-                 VALUES (1, 'HK7P3W', @c, 2, @r, 0)`, { c: `${d(-12)} 10:02`, r: `${d(-12)} 10:41` });
-    await t.run(`INSERT INTO access_log (patient_id, clinic_id, accessed_at, action) VALUES
-                 (1, 2, @a, 'redeemed_code'), (1, 2, @b, 'opened_record')`, { a: `${d(-12)} 10:41`, b: `${d(-9)} 17:32` });
+    for (const v of visits(d)) {
+      await t.run(`INSERT INTO visit (visit_id, patient_id, clinic_id, doctor_id, visit_date, status, shareable_summary,
+                                      follow_up_due, follow_up_reason, created_at, updated_at, finalised_at)
+                   VALUES (@id, @patient, @clinic, @doctor, @date, 'final', @summary, @fu, @fur, @c, @c, @c)`,
+      { id: v.id, patient: v.patient, clinic: v.clinic, doctor: v.doctor, date: v.date, summary: v.summary,
+        fu: v.follow_up ? v.follow_up[0] : null, fur: v.follow_up ? v.follow_up[1] : null, c: `${v.date} 12:00` });
+      await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @c, @e, @dx, @p)`,
+        { id: v.id, c: v.complaint, e: v.examination, dx: v.diagnosis, p: v.plan });
+      await t.run('INSERT INTO visit_private_note (visit_id, note) VALUES (@id, @n)', { id: v.id, n: v.private_note });
+      for (const [drug, dose, route, frequency, duration, instructions] of v.rx) {
+        await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions)
+                     VALUES (@v, @drug, @dose, @route, @frequency, @duration, @instructions)`, { v: v.id, drug, dose, route, frequency, duration, instructions });
+      }
+      if (v.follow_up) {
+        await t.run(`INSERT INTO follow_up (visit_id, patient_id, clinic_id, doctor_id, due_date, reason)
+                     VALUES (@v, @p, @c, @d, @due, @r)`, { v: v.id, p: v.patient, c: v.clinic, d: v.doctor, due: v.follow_up[0], r: v.follow_up[1] });
+      }
+    }
 
-    for (const [username, role, name, clinic, doctor] of STAFF) {
-      await t.run(`INSERT INTO user_account (username, password_hash, role, display_name, clinic_id, doctor_id)
-                   VALUES (@username, @hash, @role, @name, @clinic, @doctor)`, { username, hash: staffHash, role, name, clinic, doctor });
+    for (const [email, role, name, clinic, doctor] of STAFF) {
+      await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id)
+                   VALUES (@email, @hash, @role, @name, @clinic, @doctor)`, { email, hash, role, name, clinic, doctor });
     }
-    for (const [i, [id, name]] of PATIENTS.entries()) {
-      await t.run(`INSERT INTO user_account (username, password_hash, role, display_name, patient_id)
-                   VALUES (@u, @hash, 'patient', @name, @id)`, { u: `patient-${id}`, hash: pinHashes[i], name, id });
+    for (const [id, name, , , email] of PATIENTS) {
+      await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, patient_id)
+                   VALUES (@email, @hash, 'patient', @name, @id)`, { email, hash, name, id });
     }
+
+    // Ahmed gave Shams access 12 days ago: code -> request -> his approval -> grant.
+    const samar = (await t.get(`SELECT user_id FROM user_account WHERE email = 'samar@shams-cardio.example'`)).user_id;
+    const hesham = (await t.get(`SELECT user_id FROM user_account WHERE email = 'dr.hesham@shams-cardio.example'`)).user_id;
+    const code = await t.get(`INSERT INTO access_code (patient_id, code, created_at, expires_at, used_at, used_by_clinic_id)
+                 VALUES (1, 'HK7P3W', now() - interval '12 days 31 minutes', now() - interval '12 days 21 minutes',
+                         now() - interval '12 days 29 minutes', 2) RETURNING code_id`);
+    const req = await t.get(`INSERT INTO access_request (patient_id, clinic_id, code_id, requested_by, requested_at, status, decided_at)
+                 VALUES (1, 2, @code, @u, now() - interval '12 days 29 minutes', 'approved', now() - interval '12 days 27 minutes')
+                 RETURNING request_id`, { code: code.code_id, u: samar });
+    await t.run(`INSERT INTO access_grant (patient_id, clinic_id, request_id, granted_at)
+                 VALUES (1, 2, @r, now() - interval '12 days 27 minutes')`, { r: req.request_id });
+    await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, at, action) VALUES
+                 (1, 2, @s, now() - interval '12 days 29 minutes', 'requested_access'),
+                 (1, 2, @h, now() - interval '9 days 2 hours', 'opened_record')`, { s: samar, h: hesham });
 
     // Explicit ids were inserted above: move each identity past them.
     for (const [table, col] of [['clinic', 'clinic_id'], ['doctor', 'doctor_id'], ['patient', 'patient_id'], ['visit', 'visit_id']]) {
@@ -174,7 +220,7 @@ async function seed(db) {
   });
 }
 
-module.exports = { seed, STAFF, PATIENTS, STAFF_PASSWORD, PATIENT_PIN };
+module.exports = { seed, STAFF, PATIENTS, PASSWORD };
 
 if (require.main === module) {
   (async () => {
