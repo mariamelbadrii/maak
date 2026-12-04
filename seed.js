@@ -20,13 +20,13 @@ const { hashPassword } = require('./auth');
 const PASSWORD = 'Maak#2026';
 
 const CLINICS = [
-  [1, 'Nile Family Clinic', 'عيادة النيل للأسرة', 'Maadi, Cairo', '02 2358 4410'],
-  [2, 'Shams Cardiology Centre', 'مركز شمس لأمراض القلب', 'Heliopolis, Cairo', '02 2417 9063'],
+  [1, 'Nile Family Clinic', 'عيادة النيل للأسرة', 'Maadi, Cairo', '02 2358 4410', 'polyclinic', 'DEMO-MOH-0417'],
+  [2, 'Shams Cardiology Centre', 'مركز شمس لأمراض القلب', 'Heliopolis, Cairo', '02 2417 9063', 'centre', 'DEMO-MOH-0932'],
 ];
 const DOCTORS = [
-  [1, 1, 'Dr. Mona Fathy', 'د. منى فتحي', 'Family Medicine'],
-  [2, 1, 'Dr. Karim Adel', 'د. كريم عادل', 'Internal Medicine'],
-  [3, 2, 'Dr. Hesham Nassar', 'د. هشام نصار', 'Cardiology'],
+  [1, 1, 'Dr. Mona Fathy', 'د. منى فتحي', 'Family Medicine', 'DEMO-SYN-20411'],
+  [2, 1, 'Dr. Karim Adel', 'د. كريم عادل', 'Internal Medicine', 'DEMO-SYN-31876'],
+  [3, 2, 'Dr. Hesham Nassar', 'د. هشام نصار', 'Cardiology', 'DEMO-SYN-15530'],
 ];
 // id, name, Arabic name, phone, email, date of birth, sex, home clinic
 const PATIENTS = [
@@ -45,6 +45,7 @@ const STAFF = [
   ['samar@shams-cardio.example', 'assistant', 'Samar Fouad', 2, null],
   ['dr.hesham@shams-cardio.example', 'doctor', 'Dr. Hesham Nassar', 2, 3],
   ['examiner@maak.example', 'examiner', 'Examiner (read-only database)', null, null],
+  ['admin@maak.example', 'admin', 'Ma\'ak platform admin', null, null],
 ];
 
 const PROFILES = {
@@ -132,15 +133,16 @@ async function seed(db) {
   const now = stamp();
 
   await db.tx(async (t) => {
-    await t.run(`TRUNCATE access_log, access_grant, access_request, code_attempt, access_code, follow_up, prescription,
+    await t.run(`TRUNCATE clinic_application, access_log, access_grant, access_request, code_attempt, access_code, follow_up, prescription,
                  visit_private_note, visit_clinical, visit, appointment, user_session, user_account, patient_profile,
                  patient, doctor, clinic RESTART IDENTITY CASCADE`);
 
-    for (const [id, name, ar, area, phone] of CLINICS) {
-      await t.run('INSERT INTO clinic (clinic_id, name, name_ar, area, phone) VALUES (@id, @name, @ar, @area, @phone)', { id, name, ar, area, phone });
+    for (const [id, name, ar, area, phone, type, licence] of CLINICS) {
+      await t.run(`INSERT INTO clinic (clinic_id, name, name_ar, area, phone, facility_type, moh_licence_no, joined_at)
+                   VALUES (@id, @name, @ar, @area, @phone, @type, @licence, now() - interval '200 days')`, { id, name, ar, area, phone, type, licence });
     }
-    for (const [id, clinic, name, ar, specialty] of DOCTORS) {
-      await t.run('INSERT INTO doctor (doctor_id, clinic_id, name, name_ar, specialty) VALUES (@id, @clinic, @name, @ar, @specialty)', { id, clinic, name, ar, specialty });
+    for (const [id, clinic, name, ar, specialty, syn] of DOCTORS) {
+      await t.run('INSERT INTO doctor (doctor_id, clinic_id, name, name_ar, specialty, syndicate_no) VALUES (@id, @clinic, @name, @ar, @specialty, @syn)', { id, clinic, name, ar, specialty, syn });
     }
     for (const [id, name, ar, phone, email, dob, sex, home] of PATIENTS) {
       await t.run(`INSERT INTO patient (patient_id, name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
@@ -212,6 +214,21 @@ async function seed(db) {
     await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, at, action) VALUES
                  (1, 2, @s, now() - interval '12 days 29 minutes', 'requested_access'),
                  (1, 2, @h, now() - interval '9 days 2 hours', 'opened_record')`, { s: samar, h: hesham });
+
+    // Two clinics waiting to join: one pending review, one already turned down.
+    await t.run(`INSERT INTO clinic_application (ref, facility_name, facility_name_ar, facility_type, city, address, phone,
+                   moh_licence_no, syndicate_reg_no, director_name, director_name_ar, director_syndicate_no, director_specialty,
+                   contact_is_director, contact_name, contact_email, contact_phone, submitted_at)
+                 VALUES ('J-DLT4E7', 'Delta Eye Centre', 'مركز الدلتا للعيون', 'centre', 'Mansoura', '12 El-Gomhoreya St., Mansoura', '050 223 7781',
+                   'DEMO-MOH-1188', 'DEMO-SYNF-0552', 'Dr. Rania Shaker', 'د. رانيا شاكر', 'DEMO-SYN-44102', 'Ophthalmology',
+                   true, 'Dr. Rania Shaker', 'dr.rania@delta-eye.example', '0100 664 2219', now() - interval '1 day 3 hours')`);
+    await t.run(`INSERT INTO clinic_application (ref, facility_name, facility_type, city, address, phone,
+                   moh_licence_no, syndicate_reg_no, director_name, director_syndicate_no, contact_is_director, contact_name,
+                   contact_email, contact_phone, submitted_at, status, decided_at, decided_by, decision_note)
+                 VALUES ('J-QX92MB', 'Smile Dental Lounge', 'clinic', 'Giza', '4 Faisal St., Giza', '02 3381 0094',
+                   'DEMO-MOH-?', 'DEMO-SYNF-0761', 'Dr. Omar Lotfy', 'DEMO-SYN-58813', false, 'Heba Saad',
+                   'heba@smile-dental.example', '0111 902 4471', now() - interval '6 days', 'rejected', now() - interval '5 days',
+                   'Ma''ak platform admin', 'The Ministry of Health licence number is incomplete. Please apply again with the full number from the licence certificate.')`);
 
     // Explicit ids were inserted above: move each identity past them.
     for (const [table, col] of [['clinic', 'clinic_id'], ['doctor', 'doctor_id'], ['patient', 'patient_id'], ['visit', 'visit_id']]) {

@@ -14,10 +14,10 @@ const fs = require('fs');
 const path = require('path');
 
 const SCHEMA = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 // Every table any version created; dropped when the schema version changes (demo data is re-seeded).
-const ALL_TABLES = ['access_log', 'access_grant', 'access_request', 'code_attempt', 'access_code', 'follow_up',
+const ALL_TABLES = ['clinic_application', 'access_log', 'access_grant', 'access_request', 'code_attempt', 'access_code', 'follow_up',
   'follow_up_call', 'prescription', 'visit_private_note', 'visit_clinical', 'visit', 'appointment', 'user_session',
   'user_account', 'patient_profile', 'patient', 'doctor', 'clinic', 'maak_meta'];
 

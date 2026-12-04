@@ -185,3 +185,4 @@ dd, td, .summary p, .private p, .visit p, .reminder p, .rx-list li, .cards li { 
 .more > summary::-webkit-details-marker { display: none; }
 .more[open] > summary { background: var(--sage); }
 .more .menu { display: flex; flex-direction: column; gap: .35rem; margin-top: .35rem; }
+@media (max-width: 27.5em) { .hide-xs { display: none; } }

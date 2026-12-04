@@ -243,3 +243,68 @@ test('database explorer: examiner only, read-only, no secrets; "run as" applies 
   const asH = await call('POST', '/db/api/query', { basic, body: { sql, as_user: hesham } });
   assert.ok(asH.body.rows[0].n < all.body.rows[0].n, 'run-as sees fewer private notes');
 });
+
+test('joining: a hospital applies, only the platform admin can approve after three checks, then its staff can work', async () => {
+  const form = {
+    facility_name: 'Canal Specialist Hospital', facility_type: 'hospital', city: 'Ismailia', address: '9 Sultan Hussein St.', phone: '064 391 2200',
+    moh_licence_no: 'DEMO-MOH-7710', syndicate_reg_no: 'DEMO-SYNF-0991', director_name: 'Dr. Laila Mansour', director_syndicate_no: 'DEMO-SYN-77120',
+    director_specialty: 'General Surgery', contact_is_director: false, contact_name: 'Amr Fawzy', contact_email: 'amr@canal-hospital.example',
+    contact_phone: '0100 111 2233', agree: true,
+  };
+  assert.equal((await call('POST', '/api/join', { body: { ...form, moh_licence_no: '' } })).body.code, 'missing_moh_licence_no');
+  assert.equal((await call('POST', '/api/join', { body: { ...form, contact_email: NADIA } })).body.code, 'email_taken');
+  const ap = await call('POST', '/api/join', { body: form });
+  assert.equal(ap.status, 201, ap.text);
+  assert.match(ap.body.ref, /^J-[A-Z0-9]{6}$/);
+  assert.equal((await call('POST', '/api/join', { body: form })).body.code, 'already_pending');
+  // Applying creates no account.
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: form.contact_email, password: PASSWORD } })).status, 401);
+  // Status needs the reference AND the email.
+  assert.equal((await call('POST', '/api/join/status', { body: { ref: ap.body.ref, email: 'someone@else.example' } })).status, 404);
+  assert.equal((await call('POST', '/api/join/status', { body: { ref: ap.body.ref.toLowerCase(), email: form.contact_email } })).body.status, 'pending');
+
+  // Clinic staff, patients and the examiner cannot see or decide applications.
+  for (const who of [NADIA, MONA, FATMA]) assert.equal((await call('GET', '/api/admin/applications', { token: await login(who) })).status, 403);
+  const mona = await login(MONA);
+  const sql = await call('GET', '/api/clinic/patients?q=a', { token: mona });
+  assert.equal(sql.status, 200);
+  // The admin cannot sign in through the patient/clinic sign-in, and clinic staff cannot sign in as admin.
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: 'admin@maak.example', password: PASSWORD, role: 'doctor' } })).body.code, 'wrong_role');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: MONA, password: PASSWORD, role: 'admin' } })).body.code, 'wrong_role');
+  const admin = (await call('POST', '/api/auth/login', { body: { email: 'admin@maak.example', password: PASSWORD, role: 'admin' } })).body.token;
+  assert.equal((await call('GET', '/api/clinic/patients?q=a', { token: admin })).status, 403, 'the platform admin cannot read patient records');
+
+  const list = (await call('GET', '/api/admin/applications', { token: admin })).body;
+  const mine = list.find((a) => a.ref === ap.body.ref);
+  assert.equal(list[0].status, 'pending');
+  const ok = { checked_licence: true, checked_syndicate: true, checked_director: true };
+  assert.equal((await call('POST', `/api/admin/applications/${mine.application_id}/approve`, { token: admin, body: { ...ok, checked_director: false } })).body.code, 'checks');
+  const appr = await call('POST', `/api/admin/applications/${mine.application_id}/approve`, { token: admin, body: ok });
+  assert.equal(appr.status, 200, appr.text);
+  assert.equal(appr.body.login.role, 'assistant');
+  assert.equal((await call('POST', `/api/admin/applications/${mine.application_id}/approve`, { token: admin, body: ok })).body.code, 'decided');
+  assert.equal((await call('POST', '/api/join/status', { body: { ref: ap.body.ref, email: form.contact_email } })).body.status, 'approved');
+
+  // The new front desk signs in, sees its own (empty) clinic and its medical director, and registers a patient.
+  const amr = await login(form.contact_email, appr.body.login.password);
+  const me = (await call('GET', '/api/auth/me', { token: amr })).body;
+  assert.equal(me.clinic.name, 'Canal Specialist Hospital');
+  assert.deepEqual(me.clinic.doctors.map((d) => d.name), ['Dr. Laila Mansour']);
+  assert.equal((await call('GET', '/api/clinic/patients?q=Fatma', { token: amr })).body.length, 0, 'a new clinic sees no other clinic\'s patients');
+
+  // The admin adds a doctor login; it works and belongs to the new clinic only.
+  assert.equal((await call('POST', `/api/admin/clinics/${appr.body.clinic_id}/staff`, { token: admin, body: { role: 'doctor', name: 'Dr. Tarek Zaki', email: 'dr.tarek@canal-hospital.example' } })).body.code, 'missing_syndicate_no');
+  const st = await call('POST', `/api/admin/clinics/${appr.body.clinic_id}/staff`, { token: admin, body: { role: 'doctor', name: 'Dr. Tarek Zaki', email: 'dr.tarek@canal-hospital.example', specialty: 'Orthopaedics', syndicate_no: 'DEMO-SYN-88001' } });
+  assert.equal(st.status, 201, st.text);
+  const tarek = await login('dr.tarek@canal-hospital.example', st.body.login.password);
+  assert.equal((await call('GET', '/api/auth/me', { token: tarek })).body.clinic.clinic_id, appr.body.clinic_id);
+  const clinics = (await call('GET', '/api/admin/clinics', { token: admin })).body;
+  assert.equal(clinics.find((c) => c.clinic_id === appr.body.clinic_id).staff.length, 2);
+
+  // Rejecting needs a reason, and the applicant sees it.
+  const ap2 = await call('POST', '/api/join', { body: { ...form, contact_email: 'x@other-hospital.example' } });
+  const id2 = (await call('GET', '/api/admin/applications', { token: admin })).body.find((a) => a.ref === ap2.body.ref).application_id;
+  assert.equal((await call('POST', `/api/admin/applications/${id2}/reject`, { token: admin, body: { note: '' } })).body.code, 'missing_note');
+  assert.equal((await call('POST', `/api/admin/applications/${id2}/reject`, { token: admin, body: { note: 'Licence number not found.' } })).status, 200);
+  assert.equal((await call('POST', '/api/join/status', { body: { ref: ap2.body.ref, email: 'x@other-hospital.example' } })).body.decision_note, 'Licence number not found.');
+});

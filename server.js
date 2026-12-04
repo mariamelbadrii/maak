@@ -71,7 +71,13 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     app[method](p, async (req, res) => {
       let out;
       if (who === 'public') out = await handler(req, db);
-      else {
+      else if (who === 'admin') {
+        // Platform admin work crosses clinics by nature (creating a clinic and its first accounts), so it
+        // runs with the server's own rights, in one transaction, only after the account's role is checked.
+        if (!req.user) throw new HttpError(401, 'Please sign in', { code: 'auth', ar: 'يرجى تسجيل الدخول' });
+        if (req.user.role !== 'admin') throw new HttpError(403, 'Only the Ma\'ak platform admin can do this', { code: 'role', ar: 'هذه العملية لمسؤول منصة معك فقط' });
+        out = await db.tx((t) => handler(req, t));
+      } else {
         if (!req.user) throw new HttpError(401, 'Please sign in', { code: 'auth', ar: 'يرجى تسجيل الدخول' });
         if (Array.isArray(who) && !who.includes(req.user.role)) {
           throw new HttpError(403, 'Your account cannot do this', { code: 'role', ar: 'حسابك لا يملك هذه الصلاحية' });
@@ -180,7 +186,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
 
   route('get', '/api/demo-accounts', 'public', 'The fictional demo accounts, shown on the sign-in pages.', async () => {
     if (!demo) return { staff: [], patients: [] };
-    const clinicName = (c) => (c === 1 ? 'Nile Family Clinic' : 'Shams Cardiology Centre');
+    const clinicName = (c) => (c === 1 ? 'Nile Family Clinic' : c === 2 ? 'Shams Cardiology Centre' : '');
     return {
       password: PASSWORD,
       staff: STAFF.filter((s) => s[1] !== 'examiner').map(([email, role, name, clinic]) => ({ email, role, display_name: name, clinic_name: clinicName(clinic) })),
@@ -196,6 +202,12 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     }
     // "Sign in as": the chosen role must match the account's role in the database.
     if (b.role && b.role !== user.role) {
+      if (user.role === 'admin') {
+        throw new HttpError(403, 'This is the platform admin account. Sign in on the admin page: /admin/', { code: 'wrong_role', ar: 'هذا حساب مسؤول المنصة. سجّل الدخول من صفحة الإدارة: ‎/admin/' });
+      }
+      if (b.role === 'admin') {
+        throw new HttpError(403, 'This is not a platform admin account. Use the sign-in page: /signin/', { code: 'wrong_role', ar: 'هذا ليس حساب مسؤول المنصة. استخدم صفحة تسجيل الدخول: ‎/signin/' });
+      }
       const as = { assistant: ['a front-desk', 'استقبال'], doctor: ['a doctor', 'طبيب'], patient: ['a patient', 'مريض'] }[user.role];
       throw new HttpError(403, `This is ${as[0]} account. Choose "${user.role === 'assistant' ? 'Front desk' : user.role === 'doctor' ? 'Doctor' : 'Patient'}" above and sign in again.`,
         { code: 'wrong_role', ar: `هذا حساب ${as[1]}. اختر النوع الصحيح بالأعلى ثم سجّل الدخول.` });
@@ -236,6 +248,125 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (req.user.patient_id) out.patient = await t.get('SELECT * FROM patient WHERE patient_id = @p', { p: req.user.patient_id });
     out.lists = { cancel_reasons: CANCEL_REASONS, routes: ROUTES };
     return out;
+  });
+
+
+  // ================================================================ JOINING — a clinic or hospital applies; the platform verifies
+  // Nothing here creates an account. Accounts exist only after a platform admin has checked the
+  // facility's Ministry of Health licence, its Medical Syndicate registration and its medical director.
+  const FACILITY_TYPES = ['clinic', 'polyclinic', 'centre', 'hospital'];
+  const newRef = () => { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = 'J-'; for (let i = 0; i < 6; i++) s += A[crypto.randomInt(A.length)]; return s; };
+  const need = (b, k, en, ar, max = 200) => { const v = str(b[k], max); if (!v) throw bad(`Please fill in: ${en}`, `يرجى إدخال: ${ar}`, `missing_${k}`); return v; };
+  const emailOf = (v) => { const e = str(v, 200).toLowerCase(); if (!auth.EMAIL.test(e)) throw bad('Please enter a valid email address', 'يرجى إدخال بريد إلكتروني صحيح', 'bad_email'); return e; };
+  const emailTaken = async (t, e) => !!(await t.get('SELECT 1 FROM user_account WHERE email = @e', { e }));
+
+  route('post', '/api/join', 'public', 'A clinic or hospital applies to join Ma\'ak. Creates an application (not an account) and returns its reference.', async (req, d) => {
+    const b = req.body || {};
+    const type = str(b.facility_type);
+    if (!FACILITY_TYPES.includes(type)) throw bad('Choose the type of facility', 'اختر نوع المنشأة', 'missing_facility_type');
+    const app = {
+      facility_name: need(b, 'facility_name', 'facility name', 'اسم المنشأة'), facility_name_ar: opt(b.facility_name_ar, 200), facility_type: type,
+      city: need(b, 'city', 'city', 'المدينة', 100), address: need(b, 'address', 'address', 'العنوان', 300), phone: need(b, 'phone', 'facility phone', 'هاتف المنشأة', 40),
+      moh_licence_no: need(b, 'moh_licence_no', 'Ministry of Health licence number', 'رقم ترخيص وزارة الصحة', 60),
+      syndicate_reg_no: need(b, 'syndicate_reg_no', 'Medical Syndicate registration number', 'رقم القيد بنقابة الأطباء', 60),
+      director_name: need(b, 'director_name', 'medical director', 'المدير الطبي'), director_name_ar: opt(b.director_name_ar, 200),
+      director_syndicate_no: need(b, 'director_syndicate_no', 'medical director\'s syndicate number', 'رقم عضوية المدير الطبي بالنقابة', 60),
+      director_specialty: opt(b.director_specialty, 100),
+      contact_is_director: b.contact_is_director === true || b.contact_is_director === 'yes',
+      contact_email: emailOf(b.contact_email), contact_phone: need(b, 'contact_phone', 'contact phone', 'هاتف المسؤول', 40),
+    };
+    app.contact_name = app.contact_is_director ? app.director_name : need(b, 'contact_name', 'contact person', 'الشخص المسؤول');
+    if (b.agree !== true && b.agree !== 'yes') throw bad('Please confirm that the information is correct and that you may act for this facility', 'يرجى تأكيد صحة البيانات وأنك مخوّل بالتقديم عن المنشأة', 'missing_agree');
+    return d.tx(async (t) => {
+      if (await emailTaken(t, app.contact_email)) throw new HttpError(409, 'This email already has a Ma\'ak account. Use another email for the new facility.', { code: 'email_taken', ar: 'هذا البريد له حساب في معك بالفعل. استخدم بريدًا آخر للمنشأة الجديدة.' });
+      if (await t.get(`SELECT 1 FROM clinic_application WHERE contact_email = @e AND status = 'pending'`, { e: app.contact_email })) {
+        throw new HttpError(409, 'An application with this email is already waiting for review.', { code: 'already_pending', ar: 'يوجد طلب بهذا البريد قيد المراجعة بالفعل.' });
+      }
+      if ((await t.get(`SELECT count(*)::int AS n FROM clinic_application WHERE status = 'pending'`)).n >= 100) {
+        throw new HttpError(503, 'Too many applications are waiting. Please try again later.', { code: 'queue_full', ar: 'يوجد عدد كبير من الطلبات قيد المراجعة. حاول لاحقًا.' });
+      }
+      const ref = newRef();
+      const cols = Object.keys(app);
+      await t.run(`INSERT INTO clinic_application (ref, ${cols.join(', ')}) VALUES (@ref, ${cols.map((c) => `@${c}`).join(', ')})`, { ref, ...app });
+      return created({ ref, status: 'pending' });
+    });
+  });
+
+  route('post', '/api/join/status', 'public', 'Check an application: {ref, email}. Both must match.', async (req, d) => {
+    const b = req.body || {};
+    const a = await d.get(`SELECT ref, facility_name, status, submitted_at, decided_at, decision_note FROM clinic_application
+                           WHERE ref = @r AND contact_email = @e`, { r: str(b.ref, 20).toUpperCase(), e: str(b.email, 200).toLowerCase() });
+    if (!a) throw new HttpError(404, 'No application matches this reference and email.', { code: 'not_found', ar: 'لا يوجد طلب بهذا الرقم المرجعي وهذا البريد.' });
+    return a;
+  });
+
+  // ================================================================ PLATFORM ADMIN
+  route('get', '/api/admin/applications', 'admin', 'All applications to join, waiting ones first.', async (req, t) =>
+    t.all(`SELECT a.*, c.name AS clinic_name FROM clinic_application a LEFT JOIN clinic c ON c.clinic_id = a.clinic_id
+           ORDER BY (a.status = 'pending') DESC, a.submitted_at DESC`));
+
+  route('post', '/api/admin/applications/:id/approve', 'admin', 'Approve after the three checks: creates the clinic, its medical director and the first login (password shown once).', async (req, t) => {
+    const b = req.body || {};
+    const a = await t.get('SELECT * FROM clinic_application WHERE application_id = @id FOR UPDATE', { id: Number(req.params.id) || 0 });
+    if (!a) throw new HttpError(404, 'Application not found', { code: 'not_found', ar: 'الطلب غير موجود' });
+    if (a.status !== 'pending') throw new HttpError(409, 'This application has already been decided', { code: 'decided', ar: 'تم البت في هذا الطلب بالفعل' });
+    if (!(b.checked_licence === true && b.checked_syndicate === true && b.checked_director === true)) {
+      throw bad('Tick all three checks before approving', 'ضع علامة على عمليات التحقق الثلاث قبل الموافقة', 'checks');
+    }
+    if (await emailTaken(t, a.contact_email)) throw new HttpError(409, 'The contact email already has an account', { code: 'email_taken', ar: 'بريد المسؤول له حساب بالفعل' });
+    const clinic = await t.get(`INSERT INTO clinic (name, name_ar, area, phone, facility_type, moh_licence_no)
+                                VALUES (@n, @na, @area, @p, @ty, @lic) RETURNING clinic_id, name`,
+    { n: a.facility_name, na: a.facility_name_ar, area: `${a.address}, ${a.city}`, p: a.phone, ty: a.facility_type, lic: a.moh_licence_no });
+    const doc = await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, syndicate_no) VALUES (@c, @n, @na, @s, @sy) RETURNING doctor_id`,
+      { c: clinic.clinic_id, n: a.director_name, na: a.director_name_ar, s: a.director_specialty, sy: a.director_syndicate_no });
+    const password = auth.newPassword();
+    const role = a.contact_is_director ? 'doctor' : 'assistant';
+    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id)
+                 VALUES (@e, @h, @r, @n, @c, @d)`,
+    { e: a.contact_email, h: auth.hashPassword(password), r: role, n: a.contact_name, c: clinic.clinic_id, d: role === 'doctor' ? doc.doctor_id : null });
+    await t.run(`UPDATE clinic_application SET status = 'approved', checked_licence = true, checked_syndicate = true, checked_director = true,
+                 decided_at = now(), decided_by = @by, decision_note = @note, clinic_id = @c WHERE application_id = @id`,
+    { by: req.user.display_name, note: opt(b.note, 500), c: clinic.clinic_id, id: a.application_id });
+    return { clinic_id: clinic.clinic_id, clinic_name: clinic.name, login: { email: a.contact_email, password, role, name: a.contact_name } };
+  });
+
+  route('post', '/api/admin/applications/:id/reject', 'admin', 'Turn an application down with a reason the applicant will see.', async (req, t) => {
+    const note = str((req.body || {}).note, 500);
+    if (note.length < 5) throw bad('Write the reason the applicant will see', 'اكتب السبب الذي سيراه مقدم الطلب', 'missing_note');
+    const r = await t.run(`UPDATE clinic_application SET status = 'rejected', decided_at = now(), decided_by = @by, decision_note = @note
+                           WHERE application_id = @id AND status = 'pending'`, { by: req.user.display_name, note, id: Number(req.params.id) || 0 });
+    if (!r.changes) throw new HttpError(409, 'This application is not waiting for a decision', { code: 'decided', ar: 'هذا الطلب ليس قيد المراجعة' });
+  });
+
+  route('get', '/api/admin/clinics', 'admin', 'Every clinic on Ma\'ak with its staff.', async (req, t) => {
+    const clinics = await t.all(`SELECT c.*, (SELECT count(*)::int FROM patient p WHERE p.home_clinic_id = c.clinic_id) AS patients
+                                 FROM clinic c ORDER BY c.clinic_id`);
+    const staff = await t.all(`SELECT u.user_id, u.email, u.role, u.display_name, u.clinic_id, d.specialty, d.syndicate_no
+                               FROM user_account u LEFT JOIN doctor d ON d.doctor_id = u.doctor_id
+                               WHERE u.role IN ('assistant', 'doctor') ORDER BY u.role DESC, u.user_id`);
+    const doctors = await t.all(`SELECT d.* FROM doctor d WHERE NOT EXISTS (SELECT 1 FROM user_account u WHERE u.doctor_id = d.doctor_id) ORDER BY d.doctor_id`);
+    return clinics.map((c) => ({ ...c, staff: staff.filter((s) => s.clinic_id === c.clinic_id), doctors_without_login: doctors.filter((d) => d.clinic_id === c.clinic_id) }));
+  });
+
+  route('post', '/api/admin/clinics/:id/staff', 'admin', 'Add a doctor or front-desk account to a clinic (password shown once).', async (req, t) => {
+    const b = req.body || {};
+    const c = await t.get('SELECT clinic_id FROM clinic WHERE clinic_id = @c', { c: Number(req.params.id) || 0 });
+    if (!c) throw new HttpError(404, 'Clinic not found', { code: 'not_found', ar: 'العيادة غير موجودة' });
+    const role = str(b.role);
+    if (!['doctor', 'assistant'].includes(role)) throw bad('Choose doctor or front desk', 'اختر طبيب أو استقبال', 'missing_role');
+    const name = need(b, 'name', 'full name', 'الاسم الكامل');
+    const email = emailOf(b.email);
+    if (await emailTaken(t, email)) throw new HttpError(409, 'This email already has an account', { code: 'email_taken', ar: 'هذا البريد له حساب بالفعل' });
+    let doctorId = null;
+    if (role === 'doctor') {
+      const syn = need(b, 'syndicate_no', 'Medical Syndicate number', 'رقم عضوية النقابة', 60);
+      doctorId = (await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, syndicate_no) VALUES (@c, @n, @na, @s, @sy) RETURNING doctor_id`,
+        { c: c.clinic_id, n: name, na: opt(b.name_ar, 200), s: opt(b.specialty, 100), sy: syn })).doctor_id;
+    }
+    const password = auth.newPassword();
+    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id) VALUES (@e, @h, @r, @n, @c, @d)`,
+      { e: email, h: auth.hashPassword(password), r: role, n: name, c: c.clinic_id, d: doctorId });
+    return created({ login: { email, password, role, name } });
   });
 
   // ================================================================ CLINIC — appointments
@@ -747,7 +878,7 @@ const PAGE_CSS = `<link rel="stylesheet" href="/shared.css"><style>
 </style>`;
 
 function landing(base) {
-  const staffRows = STAFF.filter((s) => s[1] !== 'examiner').map(([email, role, name, clinic]) =>
+  const staffRows = STAFF.filter((s) => s[1] === 'assistant' || s[1] === 'doctor').map(([email, role, name, clinic]) =>
     `<tr><td>${esc(name)}</td><td>${role === 'assistant' ? 'Front desk' : 'Doctor'}</td><td>${clinic === 1 ? 'Nile Family Clinic' : 'Shams Cardiology Centre'}</td><td><code>${email}</code></td></tr>`).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Ma'ak — معك</title><meta name="description" content="Ma'ak: electronic medical record for small outpatient clinics, with a patient-controlled record that travels with the patient.">
@@ -760,6 +891,8 @@ function landing(base) {
   <nav class="tiles" aria-label="Parts of the application">
     <a class="card tile" href="/clinic/"><b>Clinic app →</b>Front desk and doctors: patients, records, consultations, prescriptions, schedule, queue, follow-ups, access requests.<br><code>${esc(base)}/clinic/</code></a>
     <a class="card tile" href="/patient/"><b>Patient app →</b>Mobile-first: my record and prescriptions, reminders, access codes, approve or revoke clinics.<br><code>${esc(base)}/patient/</code></a>
+    <a class="card tile" href="/join/"><b>Join Ma'ak →</b>A clinic or hospital applies with its Ministry of Health licence and Medical Syndicate numbers. No account until it is verified.<br><code>${esc(base)}/join/</code></a>
+    <a class="card tile" href="/admin/"><b>Platform admin →</b>The Ma'ak team checks licences, approves or turns down clinics, and adds staff accounts. Cannot open patient records.<br><code>${esc(base)}/admin/</code></a>
     <a class="card tile" href="/api"><b>Back end (API) →</b>Every endpoint, its method and who may call it.<br><code>${esc(base)}/api</code></a>
     <a class="card tile" href="/db"><b>Database →</b>Every table, key and row; run read-only SQL as any user to see Row Level Security at work.<br><code>${esc(base)}/db</code></a>
     <a class="card tile" href="${REPO_URL}"><b>Source code →</b>Schema with security policies, server, tests and documentation.<br><code>${REPO_URL}</code></a>
@@ -769,6 +902,7 @@ function landing(base) {
   <div class="table-wrap"><table class="card" style="margin-top:12px"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Clinic</th><th scope="col">Email</th></tr></thead><tbody>
   ${staffRows}
   <tr><td>Fatma Hassan (and 5 more patients)</td><td>Patient</td><td>—</td><td><code>fatma.hassan@patient.example</code></td></tr>
+  <tr><td>Platform admin (sign in at <a href="/admin/">/admin/</a>)</td><td>Ma'ak team</td><td>—</td><td><code>admin@maak.example</code></td></tr>
   <tr><td>Database explorer</td><td>Examiner</td><td>—</td><td><code>examiner@maak.example</code></td></tr></tbody></table></div>
   <p class="muted small" style="margin-top:14px">All people, clinics and records are invented for demonstration.</p>
   </main></body></html>`;

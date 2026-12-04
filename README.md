@@ -38,6 +38,15 @@ Everyone signs in at **`/signin/`**: choose **Sign in as Patient, Front desk or 
 
 **Passwords.** Any signed-in user can **Change password** (needs the current password, at least 8 characters; their other devices are signed out). **Forgot password?** on the sign-in page explains the reset path: a patient asks the front desk, who checks their identity and issues a new temporary password (*Patients → Reset app login*); staff ask the clinic administrator. Ma'ak deliberately sends no reset emails or email PINs: a medical-record account is reset only after the clinic verifies the person, and sending real email would need a paid or keyed mail service (the demo addresses are fictional `.example` domains).
 
+## How a clinic or hospital joins
+
+There is no instant public sign-up: Ma'ak holds medical records, so a facility joins only after it has been verified. This follows the usual pattern for multi-clinic medical record platforms (apply → verify → provision the first account) and Egypt's rules: a facility needs a Ministry of Health licence and registration with the Medical Syndicate, and must be managed by a licensed physician.
+
+1. **Apply** at **`/join/`**: facility name (EN/AR), type (clinic, polyclinic, medical centre, hospital), city, address, registered phone, Ministry of Health licence number, Medical Syndicate registration number, the medical director and their syndicate number, and who will set Ma'ak up (the director → doctor account, or front-desk staff → front-desk account). This creates an **application with a reference** (e.g. `J-7K3QX2`), **not an account**. The applicant can check its status at any time with the reference **and** their email.
+2. **Verify** at **`/admin/`** (platform admin, `admin@maak.example`): the admin must tick three checks (MoH licence valid, syndicate registration, licensed director who confirmed by phone) before *Approve* is accepted; the server refuses otherwise. *Turn down* needs a reason, which the applicant sees.
+3. **Provision**: approval creates the clinic, its medical director and the first login in one transaction, and shows the password **once**, to be given by phone on the facility's registered number. That person signs in at `/signin/` and changes it. The admin can then add more doctors (syndicate number required) and front-desk accounts.
+4. The new clinic starts empty and, like every clinic, sees only its own patients (Row Level Security). The platform admin **cannot open any patient record**; the application table is invisible to every clinic role.
+
 ## The full journey (about 5 minutes)
 
 1. **Register and book (front desk).**

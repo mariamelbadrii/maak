@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11685E">
+  <title>Platform admin — Ma'ak</title>
+  <link rel="icon" href="/patient/icons/icon-192.png">
+  <link rel="stylesheet" href="/shared.css">
+  <style>
+    .page { width: min(46rem, 100%); margin: 0 auto; padding: 1.2rem 1rem 4rem; }
+    .page-head { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+    .page h1 { margin: 1.4rem 0 .4rem; font-size: 1.8rem; line-height: 1.25; }
+    .lead { font-size: 1.08rem; color: var(--ink-2); max-width: 40rem; }
+    .steps { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: .6rem; counter-reset: s; }
+    .steps li { counter-increment: s; display: flex; gap: .7rem; align-items: flex-start; }
+    .steps li::before { content: counter(s); flex: none; width: 1.8rem; height: 1.8rem; border-radius: 50%; display: grid; place-items: center;
+      background: var(--primary); color: #fff; font-weight: 700; font-size: .95rem; }
+    fieldset + fieldset { margin-top: 1.1rem; }
+    fieldset > .hint { margin: -.2rem 0 .8rem; }
+    .opts { display: grid; gap: .5rem; }
+    .opt { display: flex; gap: .6rem; align-items: flex-start; padding: .6rem .75rem; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; cursor: pointer; }
+    .opt input { margin-top: .25rem; width: 1.15rem; height: 1.15rem; accent-color: var(--primary); flex: none; }
+    .types { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .5rem; }
+    .refbox { font: 700 2rem/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .08em; color: var(--primary-ink);
+      background: var(--sage); border: 1px dashed var(--primary); border-radius: 10px; padding: .6rem 1rem; display: inline-block; margin: .4rem 0; }
+    .section { margin-top: 2rem; }
+    .page { width: min(64rem, 100%); }
+    .tabbar { display: flex; gap: .4rem; border-bottom: 2px solid var(--line); margin: 1.2rem 0 1rem; flex-wrap: wrap; }
+    .tabbar button { background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -2px; padding: .6rem .9rem; font: inherit; font-weight: 600; color: var(--ink-2); cursor: pointer; min-height: 2.75rem; }
+    .tabbar button[aria-selected="true"] { color: var(--primary-ink); border-bottom-color: var(--primary); }
+    .tabbar button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+    dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .6rem 1.2rem; margin: .8rem 0; }
+    dl.facts div { min-width: 0; } dl.facts dt { font-size: .82rem; color: var(--muted); font-weight: 600; } dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+    .checks { display: grid; gap: .5rem; }
+    .pw { font: 700 1.3rem/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--sage); border-radius: 8px; padding: .5rem .8rem; display: inline-block; }
+    .staff { list-style: none; padding: 0; margin: .4rem 0 0; } .staff li { padding: .45rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  </style>
+  <script type="module" src="/admin/admin.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <dialog id="dlg"></dialog>
+  <noscript><p style="padding:2rem">Ma'ak needs JavaScript.</p></noscript>
+</body>
+</html>

@@ -33,6 +33,7 @@ async function render(email = '') {
       <button type="button" class="btn ghost" id="forgot">${t('pw.forgot')}</button>
     </form>
     <p class="small muted" style="margin-top:.9rem">${t('si.noreg')}</p>
+    <p class="small" style="margin-top:.5rem"><a href="/join/">${t('j.link')}</a></p>
     <details style="margin-top:1rem" id="demo-d"><summary>${t('demo.accounts')}</summary><div id="demo" class="demo-list"></div></details>
   </div></main>`.s;
 
