@@ -807,9 +807,14 @@ module.exports = { createApp, getApp };
 
 if (require.main === module) {
   (async () => {
-    const app = await getApp();
+    // Open the port at once (hosts like Render wait for it); requests wait until the database is ready.
     const port = Number(process.env.PORT) || 3000;
-    app.listen(port, '0.0.0.0', async () => {
+    const starting = getApp();
+    starting.catch((e) => { console.error(`\n  Ma'ak could not start: ${e.message}\n`); process.exit(1); });
+    require('http').createServer((req, res) => {
+      starting.then((app) => app(req, res), () => { res.statusCode = 503; res.end('Starting failed'); });
+    }).listen(port, '0.0.0.0', async () => {
+      await starting;
       const lan = lanUrls(port);
       console.log(`\n  Ma'ak — معك\n`);
       console.log(`  Open:   http://localhost:${port}/`);

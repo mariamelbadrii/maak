@@ -112,6 +112,7 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
     };
     db.close = () => pool.end();
   } else {
+    if (process.env.RENDER) throw new Error('DATABASE_URL is not set. In Render: open the maak service → Environment → add DATABASE_URL (the Internal Database URL of a Render PostgreSQL database, or a Neon connection string), then Save and deploy. The built-in database needs more memory than a free instance has.');
     if (process.env.VERCEL) throw new Error('DATABASE_URL is not set. In Vercel: Settings → Environment Variables → add DATABASE_URL (the Neon or Supabase connection string), then redeploy.');
     const { PGlite } = await import('@electric-sql/pglite');
     const location = dir === undefined ? path.join(__dirname, 'data', 'pgdata') : dir;
