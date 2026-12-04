@@ -36,51 +36,10 @@ function wireLang(rerender) {
 }
 
 // ================================================================ sign in
-async function showLogin(prefill = '') {
-  document.title = `${t('clinic.title')} — Ma'ak`;
-  $('#app').hidden = true;
-  $('#app').innerHTML = '';
-  const box = $('#login');
-  box.hidden = false;
-  box.innerHTML = html`<main class="login-box card" aria-labelledby="login-h">
-    <div class="row"><a class="brand" href="/"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a><span class="spacer"></span>${langButton()}</div>
-    <h1 id="login-h">${t('clinic.signin')}</h1>
-    <p class="muted">${t('clinic.signin.lead')}</p>
-    <form id="login-form" class="stack" novalidate style="margin-top:1rem">
-      <div class="field"><label for="email">${t('email')}</label>
-        <input id="email" name="email" type="email" autocomplete="username" required value="${prefill}" dir="ltr"></div>
-      <div class="field"><label for="password">${t('password')}</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required dir="ltr"></div>
-      <div id="login-err" aria-live="assertive"></div>
-      <button class="btn primary big block" type="submit">${t('signin')}</button>
-    </form>
-    <details style="margin-top:1.2rem"><summary>${t('demo.accounts')}</summary><div id="demo" class="demo-list"></div></details>
-    <p class="small muted" style="margin-top:1rem">${t('clinic.patient.link')} <a href="/patient/">${t('patient.app')}</a></p>
-  </main>`.s;
-  wireLang(() => showLogin($('#email').value));
-  const form = $('#login-form');
-  form.onsubmit = async (ev) => {
-    ev.preventDefault();
-    const err = $('#login-err');
-    const { email, password } = formData(form);
-    if (!email || !password) {
-      $('#email').setAttribute('aria-invalid', String(!email)); $('#password').setAttribute('aria-invalid', String(!password));
-      return showError(err, new Error(t('login.missing')));
-    }
-    try {
-      const r = await api('POST', '/api/auth/login', { email, password, app: 'clinic' });
-      session.set(r.token);
-      ME = await api('GET', '/api/auth/me');
-      location.hash = '#/today';
-      showApp();
-    } catch (e) { showError(err, e); }
-  };
-  const d = await demoAccounts();
-  if (d.staff && d.staff.length && $('#demo')) {
-    $('#demo').innerHTML = html`<p class="small muted">${t('demo.password')} <code dir="ltr">${d.password}</code></p>
-      ${d.staff.map((s) => html`<button type="button" class="btn" data-email="${s.email}"><span><b>${s.display_name}</b> — ${t(`role.${s.role}`)}<br><span class="small muted">${s.clinic_name}</span></span></button>`)}`.s;
-    $$('#demo [data-email]').forEach((b) => { b.onclick = () => { $('#email').value = b.dataset.email; $('#password').value = d.password; $('#password').focus(); }; });
-  }
+// Signed out: go to the shared sign-in page ("Sign in as" patient / front desk / doctor).
+function showLogin() {
+  clearInterval(route.timer);
+  location.replace('/signin/');
 }
 
 // ================================================================ shell

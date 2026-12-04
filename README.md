@@ -34,7 +34,7 @@ Every account uses the password **`Maak#2026`**. The sign-in pages also list the
 | Youssef, Nour, Mahmoud, Salma | `youssef.ibrahim@`, `nour.elsayed@`, `mahmoud.abdelrahman@`, `salma.mostafa@` … `patient.example` | Patients | |
 | Examiner | `examiner@maak.example` | Database explorer only | |
 
-There is no public registration and no role switcher. Your role, clinic and patient record come from your account in the database.
+Everyone signs in at **`/signin/`**: choose **Sign in as Patient, Front desk or Doctor**, then enter an email and password. The server checks that the account really has the chosen role and refuses it otherwise. There is no public registration and no role switcher after sign-in. Your role, clinic and patient record come from your account in the database.
 
 ## The full journey (about 5 minutes)
 

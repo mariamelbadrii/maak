@@ -25,10 +25,10 @@ async function axe(page, name) {
   page.on('dialog', (d) => d.accept());
   // --- Nadia: login, today, register, book
   await page.goto(B + '/clinic/');
-  await page.waitForSelector('#login-form');
-  await axe(page, 'clinic login');
-  await page.fill('#email', 'nadia@nile-clinic.example'); await page.fill('#password', PW);
-  await page.click('#login-form button[type=submit]');
+  await page.waitForSelector('#sf');
+  await axe(page, 'sign in as');
+  await page.check('input[value=assistant]'); await page.fill('#email', 'nadia@nile-clinic.example'); await page.fill('#password', PW);
+  await page.click('#go');
   await page.waitForSelector('#sched-h');
   await page.screenshot({ path: S + '1-today.png', fullPage: true });
   await axe(page, 'clinic today');
@@ -53,10 +53,10 @@ async function axe(page, name) {
   await page.goto(B + '/clinic/#/followups'); await page.waitForSelector('#main h1');
   await page.screenshot({ path: S + '3-followups.png', fullPage: true });
   await axe(page, 'clinic followups');
-  await page.click('#logout'); await page.waitForSelector('#login-form');
+  await page.click('#logout'); await page.waitForSelector('#sf');
   // --- Dr Mona: consult
-  await page.fill('#email', 'dr.mona@nile-clinic.example'); await page.fill('#password', PW);
-  await page.click('#login-form button[type=submit]'); await page.waitForSelector('#sched-h');
+  await page.check('input[value=doctor]'); await page.fill('#email', 'dr.mona@nile-clinic.example'); await page.fill('#password', PW);
+  await page.click('#go'); await page.waitForSelector('#sched-h');
   await page.goto(B + `/clinic/#/consult/${pid}`); await page.waitForSelector('#cf');
   await page.fill('#c-complaint', 'Cough for a week'); await page.fill('#c-exam', 'Wheeze'); await page.fill('#c-dx', 'Acute bronchitis');
   await page.fill('#c-sum', 'Acute bronchitis. Inhaler 5 days.'); await page.fill('#c-priv', 'SECRET-PRIVATE-NOTE');
@@ -73,9 +73,9 @@ async function axe(page, name) {
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const pp = await phone.newPage();
   pp.on('pageerror', (e) => errors.push(`patient pageerror: ${e.message}`));
-  await pp.goto(B + '/patient/'); await pp.waitForSelector('#lf');
-  await axe(pp, 'patient login');
-  await pp.fill('#email', EM); await pp.fill('#password', pw); await pp.click('#lf button[type=submit]');
+  await pp.goto(B + '/patient/'); await pp.waitForSelector('#sf');
+  await axe(pp, 'sign in as (phone)');
+  await pp.check('input[value=patient]'); await pp.fill('#email', EM); await pp.fill('#password', pw); await pp.click('#go');
   await pp.waitForSelector('#rem-h');
   await pp.screenshot({ path: S + '6-p-home.png', fullPage: true });
   await axe(pp, 'patient home');
@@ -92,8 +92,8 @@ async function axe(page, name) {
   const shams = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   const sp = await shams.newPage();
   sp.on('pageerror', (e) => errors.push(`shams pageerror: ${e.message}`));
-  await sp.goto(B + '/clinic/'); await sp.waitForSelector('#login-form');
-  await sp.fill('#email', 'dr.hesham@shams-cardio.example'); await sp.fill('#password', PW); await sp.click('#login-form button[type=submit]');
+  await sp.goto(B + '/clinic/'); await sp.waitForSelector('#sf');
+  await sp.check('input[value=doctor]'); await sp.fill('#email', 'dr.hesham@shams-cardio.example'); await sp.fill('#password', PW); await sp.click('#go');
   await sp.waitForSelector('#sched-h');
   await sp.goto(B + '/clinic/#/access'); await sp.waitForSelector('#code');
   await sp.fill('#code', code); await sp.click('#codef button[type=submit]'); await sp.waitForSelector('#code-out .msg.ok');

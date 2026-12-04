@@ -329,6 +329,18 @@ const S = {
   'log.viewed_shared_history': ['{who} at {clinic} viewed your shared history', 'اطّلع {who} في {clinic} على سجلّك المشترك'],
   'log.requested_access': ['{who} at {clinic} asked for access with your code', 'طلب {who} في {clinic} الوصول برمزك'],
 
+  // shared sign-in page
+  'si.title': ['Sign in to Ma’ak', 'تسجيل الدخول إلى معك'],
+  'si.as': ['Sign in as', 'تسجيل الدخول بصفتك'],
+  'si.patient': ['Patient', 'مريض'],
+  'si.assistant': ['Front desk', 'الاستقبال'],
+  'si.doctor': ['Doctor', 'طبيب'],
+  'si.patient.d': ['My record, reminders, sharing', 'سجلّي وتذكيراتي والمشاركة'],
+  'si.assistant.d': ['Bookings, patients, follow-ups', 'الحجوزات والمرضى والمتابعات'],
+  'si.doctor.d': ['Consultations and prescriptions', 'الاستشارات والوصفات'],
+  'si.go': ['Sign in as {role}', 'الدخول بصفة {role}'],
+  'si.noreg': ['There is no public sign-up. Staff accounts are set up by the clinic; patients get their login from the clinic front desk.', 'لا يوجد تسجيل عام. حسابات الموظفين تُعدّها العيادة، ويحصل المريض على بيانات الدخول من استقبال العيادة.'],
+
   // print
   'print.signature': ['Doctor’s signature', 'توقيع الطبيب'],
   'print.stamp': ['Clinic stamp', 'ختم العيادة'],

@@ -47,6 +47,10 @@ test('sign-in: wrong password, bad token, examiner and wrong app are refused; lo
   assert.equal((await call('GET', '/api/clinic/appointments', { token: 'f'.repeat(64) })).status, 401);
   assert.equal((await call('POST', '/api/auth/login', { body: { email: 'examiner@maak.example', password: PASSWORD } })).status, 401);
   assert.equal((await call('POST', '/api/auth/login', { body: { email: FATMA, password: PASSWORD, app: 'clinic' } })).status, 403);
+  const wrong = await call('POST', '/api/auth/login', { body: { email: FATMA, password: PASSWORD, role: 'doctor' } });
+  assert.equal(wrong.status, 403, '"sign in as doctor" with a patient account is refused');
+  assert.equal(wrong.body.code, 'wrong_role');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: MONA, password: PASSWORD, role: 'doctor' } })).status, 200);
   const t = await login(FATMA);
   assert.equal((await call('GET', '/api/clinic/patients?q=Ahm', { token: t })).status, 403, 'a patient cannot use clinic endpoints');
   assert.equal((await call('GET', '/api/auth/me', { token: t })).body.user.role, 'patient');

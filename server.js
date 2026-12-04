@@ -194,6 +194,12 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (!user || user.role === 'examiner') {
       throw new HttpError(401, 'The email or password is not correct', { code: 'bad_login', ar: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
     }
+    // "Sign in as": the chosen role must match the account's role in the database.
+    if (b.role && b.role !== user.role) {
+      const as = { assistant: ['a front-desk', 'استقبال'], doctor: ['a doctor', 'طبيب'], patient: ['a patient', 'مريض'] }[user.role];
+      throw new HttpError(403, `This is ${as[0]} account. Choose "${user.role === 'assistant' ? 'Front desk' : user.role === 'doctor' ? 'Doctor' : 'Patient'}" above and sign in again.`,
+        { code: 'wrong_role', ar: `هذا حساب ${as[1]}. اختر النوع الصحيح بالأعلى ثم سجّل الدخول.` });
+    }
     if (b.app === 'patient' && user.role !== 'patient') {
       throw new HttpError(403, 'This is a clinic account. Use the clinic app.', { code: 'wrong_app', ar: 'هذا حساب عيادة. استخدم تطبيق العيادة.' });
     }
@@ -737,6 +743,7 @@ function landing(base) {
   <main>
   <h1>An electronic medical record for small clinics, controlled by the patient</h1>
   <p class="lead">A functional web application with a PostgreSQL database, a REST back end with real sign-in, and two front ends in English and Arabic. Every link below is live.</p>
+  <p style="margin-top:22px"><a class="btn primary big" href="/signin/">Sign in — patient, front desk or doctor</a></p>
   <nav class="tiles" aria-label="Parts of the application">
     <a class="card tile" href="/clinic/"><b>Clinic app →</b>Front desk and doctors: patients, records, consultations, prescriptions, schedule, queue, follow-ups, access requests.<br><code>${esc(base)}/clinic/</code></a>
     <a class="card tile" href="/patient/"><b>Patient app →</b>Mobile-first: my record and prescriptions, reminders, access codes, approve or revoke clinics.<br><code>${esc(base)}/patient/</code></a>
