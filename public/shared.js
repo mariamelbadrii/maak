@@ -1,49 +1,63 @@
-// Shared helpers for the clinic and patient front ends. Plain ES module, no build step.
+// Shared helpers for the clinic and patient apps. Plain ES module, no build step.
+import { STRINGS } from '/i18n.js';
 
-// Each app keeps its own session: the clinic and patient apps can be signed in side by side.
+// ---------------------------------------------------------------- language (EN / AR, LTR / RTL)
+const LANG_KEY = 'maak.lang';
+export let lang = (() => { try { return localStorage.getItem(LANG_KEY) || 'en'; } catch { return 'en'; } })();
+export function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+}
+export function setLang(l) {
+  lang = l === 'ar' ? 'ar' : 'en';
+  try { localStorage.setItem(LANG_KEY, lang); } catch { /* private mode */ }
+  applyLang();
+}
+// t('key', {name}) → translated string with {name} filled in. Falls back to English, then the key.
+export function t(key, vars) {
+  const e = STRINGS[key];
+  let s = e ? (e[lang] ?? e.en) : key;
+  if (vars) for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(v);
+  return s;
+}
+// Pick the Arabic or English variant of a value pair from the server.
+export const pick = (en, ar) => (lang === 'ar' && ar ? ar : en || ar || '');
+export const LOCALE = () => (lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB');
+applyLang();
+
+// ---------------------------------------------------------------- session + API
 let TOKEN_KEY = 'maak.token';
 export function useSession(app) { TOKEN_KEY = `maak.token.${app}`; }
 export const session = {
   get() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } },
-  set(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } },
+  set(v) { try { v ? localStorage.setItem(TOKEN_KEY, v) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } },
 };
 
 export async function api(method, path, body) {
   const headers = {};
-  if (body) headers['content-type'] = 'application/json';
-  const t = session.get();
-  if (t) headers.authorization = `Bearer ${t}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const tok = session.get();
+  if (tok) headers.authorization = `Bearer ${tok}`;
   let res;
   try {
-    res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    res = await fetch(path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
   } catch {
-    const e = new Error('Cannot reach the Ma\u2019ak server.');
-    e.offline = true;
-    throw e;
+    const e = new Error(t('err.offline')); e.offline = true; throw e;
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const e = new Error(data.error || `Request failed (${res.status})`);
+    const msg = (lang === 'ar' && data.ar) ? data.ar : (data.error || `Request failed (${res.status})`);
+    const e = new Error(msg);
     e.status = res.status; e.code = data.code; e.data = data;
     if (res.status === 401 && data.code === 'auth') window.dispatchEvent(new CustomEvent('maak:signedout'));
     throw e;
   }
-  if (res.headers.get('x-maak-offline')) data.__offline = true;
   return data;
 }
 
+// ---------------------------------------------------------------- safe HTML templating
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (v) => (v === null || v === undefined ? '' : String(v)).replace(/[&<>"']/g, (c) => ESC[c]);
-
-// Tagged template: interpolations are escaped unless wrapped with raw().
-export function html(strings, ...vals) {
-  let out = '';
-  strings.forEach((s, i) => {
-    out += s;
-    if (i < vals.length) out += render(vals[i]);
-  });
-  return new Raw(out);
-}
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
 export const raw = (s) => new Raw(s);
 function render(v) {
@@ -52,91 +66,130 @@ function render(v) {
   if (v === false || v === null || v === undefined) return '';
   return esc(v);
 }
-
+// Tagged template: every interpolation is escaped unless it is itself html`` or raw().
+export function html(strings, ...vals) {
+  let out = '';
+  strings.forEach((s, i) => { out += s; if (i < vals.length) out += render(vals[i]); });
+  return new Raw(out);
+}
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-// ---- dates (all local, stored as 'YYYY-MM-DD' / 'YYYY-MM-DD HH:MM') ----
+// ---------------------------------------------------------------- dates ('YYYY-MM-DD', 'YYYY-MM-DD HH:MM', clinic local time)
 const pad = (n) => String(n).padStart(2, '0');
 export const ymd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const parseDate = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
 export const addDays = (s, n) => { const d = parseDate(s); d.setDate(d.getDate() + n); return ymd(d); };
-export function addMonths(s, n) {
-  const d = parseDate(s); const day = d.getDate();
-  d.setDate(1); d.setMonth(d.getMonth() + n);
-  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-  d.setDate(Math.min(day, last));
-  return ymd(d);
-}
 export const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 86400000);
-
-export const fmtDate = (s, opts = {}) => s ? parseDate(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', ...opts }) : '';
-export const fmtLong = (s) => fmtDate(s, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-export const fmtDay = (s) => fmtDate(s, { weekday: 'short', day: 'numeric', month: 'short', year: undefined });
-export const fmtTime = (stamp) => stamp ? stamp.slice(11, 16) : '';
+export const fmtDate = (s, o = {}) => (s ? parseDate(s).toLocaleDateString(LOCALE(), { day: 'numeric', month: 'short', year: 'numeric', ...o }) : '');
+export const fmtLong = (s) => fmtDate(s, { weekday: 'long', month: 'long' });
+export const fmtTime = (st) => (st ? st.slice(11, 16) : '');
+export const fmtStamp = (st) => (st ? `${fmtDate(st)} ${fmtTime(st)}` : '');
 export function relDay(s, today = ymd()) {
   const n = daysBetween(today, s);
-  if (n === 0) return 'today';
-  if (n === 1) return 'tomorrow';
-  if (n === -1) return 'yesterday';
-  return n > 0 ? `in ${n} days` : `${-n} days ago`;
+  if (n === 0) return t('rel.today');
+  if (n === 1) return t('rel.tomorrow');
+  if (n === -1) return t('rel.yesterday');
+  return n > 0 ? t('rel.in', { n }) : t('rel.ago', { n: -n });
 }
 export function age(dob) {
   if (!dob) return null;
-  const b = parseDate(dob), t = new Date();
-  let a = t.getFullYear() - b.getFullYear();
-  if (t.getMonth() < b.getMonth() || (t.getMonth() === b.getMonth() && t.getDate() < b.getDate())) a--;
+  const b = parseDate(dob), now = new Date();
+  let a = now.getFullYear() - b.getFullYear();
+  if (now.getMonth() < b.getMonth() || (now.getMonth() === b.getMonth() && now.getDate() < b.getDate())) a--;
   return a;
 }
-
-// Display a patient's name; adds the Arabic form when it differs.
 export function nameHtml(name, nameAr) {
-  return html`<bdi dir="auto">${name}</bdi>${nameAr && nameAr !== name ? html` <bdi dir="rtl" class="name-ar">${nameAr}</bdi>` : ''}`;
+  const main = pick(name, nameAr);
+  const other = main === name ? nameAr : name;
+  return html`<bdi>${main}</bdi>${other && other !== main ? html` <span class="muted small"><bdi>${other}</bdi></span>` : ''}`;
 }
 
+// ---------------------------------------------------------------- UI bits
 export function toast(msg) {
   let el = $('.toast');
-  if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.append(el); }
-  el.textContent = msg;
-  el.classList.add('show');
+  if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); el.setAttribute('aria-live', 'polite'); document.body.append(el); }
+  el.textContent = '';
+  setTimeout(() => { el.textContent = msg; el.classList.add('show'); }, 30);
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), 2600);
+  toast.t = setTimeout(() => el.classList.remove('show'), 4000);
+}
+export const msg = (kind, text) => html`<div class="msg ${kind}" role="${kind === 'error' ? 'alert' : 'status'}">${kind === 'error' ? icon.alert : kind === 'ok' ? icon.check : icon.info}<div>${text}</div></div>`;
+export const tag = (kind, label, ic) => html`<span class="tag ${kind}">${ic || ''}${label}</span>`;
+export const formatCode = (c) => (c ? `${c.slice(0, 3)} ${c.slice(3)}` : '');
+
+// Modal dialog on a shared <dialog id="dlg">. Returns the dialog element.
+// Focus moves into the dialog; Esc closes it; focus returns to the opener on close.
+export function openDialog({ title, body, foot, wide = false, onClose }) {
+  const dlg = $('#dlg');
+  const opener = document.activeElement;
+  dlg.className = wide ? 'wide' : '';
+  dlg.setAttribute('aria-labelledby', 'dlg-title');
+  dlg.innerHTML = html`<div class="dlg-head"><h2 id="dlg-title">${title}</h2>
+    <button type="button" class="btn ghost small" data-close aria-label="${t('close')}">${icon.x}</button></div>
+    <div class="dlg-body">${body}</div>${foot ? html`<div class="dlg-foot">${foot}</div>` : ''}`.s;
+  $$('[data-close]', dlg).forEach((b) => { b.onclick = () => dlg.close(); });
+  dlg.onclose = () => { if (onClose) onClose(); if (opener && opener.focus && document.contains(opener)) opener.focus(); };
+  if (!dlg.open) dlg.showModal();
+  const first = dlg.querySelector('[autofocus]') || dlg.querySelector('.dlg-body input, .dlg-body select, .dlg-body textarea, .dlg-body button');
+  if (first) first.focus();
+  return dlg;
+}
+export function confirmDialog({ title, text, ok, danger = false }) {
+  return new Promise((resolve) => {
+    let answer = false;
+    const dlg = openDialog({
+      title, body: html`<p>${text}</p>`,
+      foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}" id="dlg-ok">${ok}</button>`,
+      onClose: () => resolve(answer),
+    });
+    $('#dlg-ok', dlg).onclick = () => { answer = true; dlg.close(); };
+  });
 }
 
-export function formatCode(code) { return code ? `${code.slice(0, 3)} ${code.slice(3)}` : ''; }
+// Show a server/validation error next to a form, and move focus to it.
+export function showError(container, err) {
+  container.innerHTML = msg('error', err.message || String(err)).s;
+  container.tabIndex = -1;
+  container.focus();
+}
 
-// ---- icons (inline SVG, stroke = currentColor) ----
-const I = (d) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`);
+// Read a <form> into a plain object (empty strings kept).
+export const formData = (form) => Object.fromEntries(new FormData(form).entries());
+
+// ---------------------------------------------------------------- icons (Lucide paths, ISC licence; inline SVG, currentColor)
+const I = (d) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${d}</svg>`);
 export const icon = {
-  lock: I('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  lock: I('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
   share: I('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>'),
   calendar: I('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
   users: I('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'),
   phone: I('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>'),
-  key: I('<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17 6l3 3M15 8l2 2"/>'),
+  key: I('<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>'),
   plus: I('<path d="M12 5v14M5 12h14"/>'),
   left: I('<path d="m15 18-6-6 6-6"/>'),
   right: I('<path d="m9 18 6-6-6-6"/>'),
   check: I('<path d="M20 6 9 17l-5-5"/>'),
   x: I('<path d="M18 6 6 18M6 6l12 12"/>'),
-  file: I('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>'),
-  bell: I('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
-  qr: I('<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>'),
-  refresh: I('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>'),
-  walk: I('<circle cx="13" cy="4" r="2"/><path d="m9 20 3-6 3 3v4M6 12l3-4 4 1 3 3h3"/>'),
-  shield: I('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
+  file: I('<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8"/>'),
+  bell: I('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'),
+  shield: I('<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>'),
   logout: I('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'),
   print: I('<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>'),
-  home: I('<path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>'),
   clock: I('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>'),
+  alert: I('<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>'),
+  info: I('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>'),
+  search: I('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>'),
+  stethoscope: I('<path d="M11 2v2M5 2v2M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/>'),
+  pill: I('<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7ZM8.5 8.5l7 7"/>'),
+  home: I('<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .7-1.5l7-6a2 2 0 0 1 2.6 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  walk: I('<circle cx="13" cy="4" r="2"/><path d="m9 20 3-6 3 3v4M6 12l3-4 4 1 3 3h3"/>'),
+  edit: I('<path d="M12 20h9M16.4 3.6a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/>'),
+  globe: I('<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>'),
+  trash: I('<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'),
+  eye: I('<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>'),
 };
 
-export const store = {
-  get(k, d = null) { try { const v = localStorage.getItem('maak.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('maak.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
-};
-
-// Demo accounts, shown on the sign-in screens so anyone testing can get in.
 export async function demoAccounts() {
   try { return await api('GET', '/api/demo-accounts'); } catch { return { staff: [], patients: [] }; }
 }

@@ -1,122 +1,137 @@
 # Ma'ak — معك
 
-Ma'ak is a working clinic application for small private outpatient clinics in Egypt. It replaces the appointment notebook and the paper patient file. The patient's record also travels with them: the patient issues a one-time code that opens their history to another clinic, and can revoke it later.
+Ma'ak is an electronic medical record (EMR) for small outpatient clinics. The patient controls who else can see their record.
 
-It is a functional application, not a prototype. It has real logins, a REST back end and a PostgreSQL database, and it is deployed on the web.
+It is a functional full-stack application, not a prototype:
 
-| Part | Where | What it is |
+- two web front ends (clinic and patient), in English and Arabic;
+- a REST back end with real email-and-password sign-in;
+- a PostgreSQL database that enforces every permission with Row Level Security.
+
+All people, clinics and records in it are fictional.
+
+| Part | Path | What it is |
 |---|---|---|
-| Front end: clinic | `/clinic/` | Desktop app for the front desk and the doctor. Day view, patients, visits, follow-up calls, code redemption |
-| Front end: patient | `/patient/` | Phone-first installable app (PWA). My record, follow-ups, access codes, revoke, access history |
-| Back end | `/api` | Node.js + Express REST API. The page lists every endpoint, who may call it and what it does |
-| Database | `/db` | PostgreSQL. Read-only explorer: every table, its columns, keys and rows, plus a SQL box |
-| Source | [github.com/mariamelbadrii/maak](https://github.com/mariamelbadrii/maak) | All code, the schema and the tests |
+| Clinic app | `/clinic/` | Desktop-first, for front desk and doctors. Daily schedule and waiting queue; patient search, registration and records; consultations and prescriptions; follow-up calls; record-access requests |
+| Patient app | `/patient/` | Mobile-first. Reminders and upcoming appointments; released visits and prescriptions (printable); one-time access codes; approve, reject or revoke clinics; who looked at my record |
+| Back end | `/api` | Node.js + Express REST API. This page lists every endpoint and who may call it |
+| Database | `/db` | Read-only explorer, examiner login. Shows every table, key and row. Its SQL box can run a query **as any user**, to watch Row Level Security filter the result |
+| Source | this repository | Schema and security policies, server, both front ends, tests |
 
-The home page `/` links to all of them.
+## Demo accounts (fictional)
 
-## Sign in
+Every account uses the password **`Maak#2026`**. The sign-in pages also list the accounts as one-click buttons.
 
-Password for every staff account: **`maak2026`**
+| Who | Email | Role | Clinic |
+|---|---|---|---|
+| Nadia Kamel | `nadia@nile-clinic.example` | Front desk | Nile Family Clinic |
+| Dr. Mona Fathy | `dr.mona@nile-clinic.example` | Doctor | Nile Family Clinic |
+| Dr. Karim Adel | `dr.karim@nile-clinic.example` | Doctor | Nile Family Clinic |
+| Samar Fouad | `samar@shams-cardio.example` | Front desk | Shams Cardiology Centre |
+| Dr. Hesham Nassar | `dr.hesham@shams-cardio.example` | Doctor | Shams Cardiology Centre |
+| Ahmed Samir | `ahmed.samir@patient.example` | Patient | Already shared with Shams |
+| Fatma Hassan | `fatma.hassan@patient.example` | Patient | Has an overdue follow-up |
+| Youssef, Nour, Mahmoud, Salma | `youssef.ibrahim@`, `nour.elsayed@`, `mahmoud.abdelrahman@`, `salma.mostafa@` … `patient.example` | Patients | |
+| Examiner | `examiner@maak.example` | Database explorer only | |
 
-| Who | Username | Can |
-|---|---|---|
-| Nadia — front desk, Nile Family Clinic | `nile.reception` | Book, cancel, register patients, call list, redeem codes |
-| Dr. Mona Fathy — Nile Family Clinic | `nile.mona` | All of the above, plus write visits and prescriptions |
-| Dr. Karim Adel — Nile Family Clinic | `nile.karim` | Same as Dr. Mona |
-| Samar — front desk, Shams Cardiology Centre | `shams.reception` | Front desk at the second clinic |
-| Dr. Hesham Nassar — Shams Cardiology Centre | `shams.hesham` | Doctor at the second clinic |
-| Database explorer (read-only) | `examiner` | Opens `/db` only |
+There is no public registration and no role switcher. Your role, clinic and patient record come from your account in the database.
 
-Patients sign in to the patient app with their **phone number** and a **6-digit PIN**. Every demo patient's PIN is **`123456`**; for example, Fatma Hassan uses `0122 509 3316`. A patient registered at the front desk gets their own PIN, shown to the receptionist once. The **App PIN** button on the patient's page issues a new one.
+## The full journey (about 5 minutes)
 
-The sign-in pages also list the demo accounts as one-click buttons.
+1. **Register and book (front desk).**
+   - Open `/clinic/` and sign in as Nadia.
+   - Go to **Patients → Register patient**. Fill in a name, a phone number and an email, plus an allergy if you like. Click **Register patient**.
+   - The patient-app password is shown once. Note it down. The new patient gets a record number such as `MK-000007`.
+   - On the patient page, click **Book appointment**. Pick Dr. Mona and a time today.
+   - To see the conflict check, try to book Dr. Mona again at an overlapping time. It is refused.
+   - **Add walk-in** puts a patient straight into today's waiting queue.
+2. **Consult (doctor).**
+   - Sign out, then sign in as Dr. Mona.
+   - Open the patient and click **New consultation**.
+   - Fill in the complaint, examination, diagnosis and plan. Add one or more medicines, each with dose, route, frequency, duration and instructions.
+   - Write a **shareable summary** and a **private clinician note**. Pick a follow-up date, for example **2 weeks**.
+   - **Save draft** keeps it unfinished. **Finalise and release** locks it.
+   - **Print prescription** opens a printable sheet.
+3. **Patient sees released information.**
+   - Open `/patient/` (a phone works well) and sign in with the new patient's email and password.
+   - **Home** shows the written follow-up reminder. **My record** shows the summary and the prescription; it is printable too.
+   - The private note is not there.
+4. **Code → request → approval.**
+   - In the patient app, go to **Sharing → Get an access code**. Six characters appear in large type; the patient shows the screen without needing to speak.
+   - In the clinic app, sign in as Dr. Hesham (Shams). Go to **Record access**, type the code and click **Send request to the patient**.
+   - The patient app shows the request within a few seconds. Click **Approve**.
+5. **Receiving doctor sees permitted history.** In Shams, open the patient from **Record access** or **Patients**.
+   - **Visible:** Nile's visit date, doctor, shareable summary and prescriptions, marked *Shared from Nile Family Clinic*.
+   - **Hidden:** the private note and Nile's full clinical detail (complaint, examination, diagnosis, plan).
+   - The patient's **Who looked at my record** list shows the view.
+6. **Revoke → denied.**
+   - In the patient app, go to **Sharing**, click **Revoke** next to Shams and confirm.
+   - The open Shams page switches to *access revoked* within about 8 seconds.
+   - From then on, the API and the database refuse Shams. Shams keeps only the records it wrote itself.
+7. **Persistence.** Refresh, sign out and sign in again: everything above is still there, because it is stored in PostgreSQL.
 
-## The demo: five steps
+## How security works
 
-1. **Book.** In the clinic app, sign in as `nile.reception`. Click an empty slot in a doctor's column and type a name. Pick an existing patient, or choose **New patient** and fill in four fields; the new patient's app PIN is then shown. Click **Book appointment**. A slot that is already taken is refused. To cancel, click the appointment, then **Cancel appointment**, and choose a reason. The block stays on the calendar with who cancelled it and when.
-2. **Write the visit.** Sign out, then sign in as `nile.mona`. Click the appointment, then **Start visit**. Fill in the amber *Private clinical note*, the teal *Shareable summary* and a prescription line. Pick **3 weeks** for the follow-up and click **Save visit**. **Print prescription** opens a printable sheet.
-3. **Patient generates a code.** Open the patient app and sign in with the patient's phone and PIN. Go to **Access**, then **Generate access code**.
-4. **The other clinic redeems it.** In the clinic app, sign in as `shams.reception`. Click **Redeem a code**, type the code, then **Open record**. Nile's summary and prescription appear, marked *Shared from Nile Family Clinic*. The private note does not. In the patient app, Shams now appears under *Clinics with access*, and *Access history* shows that Samar opened the record.
-5. **Patient revokes.** In the patient app, click **Revoke** next to Shams. The open Shams page switches to *No access to this patient* within a few seconds.
+Security does not rely on hiding buttons. Every rule is enforced by PostgreSQL itself, and the server checks again.
 
-The seed data already includes one cross-clinic case. Ahmed Samir, a Nile patient, gave Shams a code 12 days ago, so his Nile history shows as shared at Shams.
+- **Sign-in.**
+  - Passwords are stored as scrypt hashes.
+  - Signing in creates a random 256-bit token, sent as `Authorization: Bearer`. The database stores only its SHA-256, and it expires after 14 days.
+  - A failed sign-in takes the same time whether or not the email exists.
+- **Row Level Security on every request.**
+  - Each API request runs in one transaction as the restricted role `maak_app`, with the signed-in user's id set (`SET LOCAL ROLE maak_app; set_config('maak.uid', …)`).
+  - Policies in `schema.sql` decide which rows exist for that user.
+  - The browser never sends its role or clinic; both come from `user_account` through `SECURITY DEFINER` helper functions.
+  - No service key reaches the browser. The database connection string lives only in the server's environment.
+- **Clinic isolation.** A clinic sees only:
+  - patients registered there;
+  - patients it has an appointment, visit or follow-up with;
+  - patients who granted it access.
 
-## Tested
+  Front-desk accounts cannot read consultations at all.
+- **Private notes are stored separately.**
+  - The note lives in `visit_private_note`, with a policy that allows only the clinic that wrote it. There is no path to read it from another clinic or from the patient account.
+  - Full clinical detail (`visit_clinical`) is visible only to the writing clinic and the patient.
+  - A clinic with a grant reads only the `shareable_summary` and the prescriptions.
+- **Drafts.** Drafts stay inside their clinic. A finalised visit can no longer be updated; the database policy forbids it.
+- **Codes.** Validation, approval and revocation are `SECURITY DEFINER` database functions:
+  - `maak_request_access(code)` checks the format and the rate limit (5 wrong codes per clinic per 15 minutes). It records the attempt, checks that the code exists, is unused and has not expired, consumes it once and creates a pending request.
+  - `maak_decide_request(id, approve)` can be run only by that patient. Approving creates the grant.
+  - `maak_revoke(clinic)` can be run only by that patient. It ends the grant and rejects any pending request.
 
-```bash
-npm test
-```
+  Codes use the alphabet `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no O/0/I/1). They come from a cryptographic random source and expire after 10 minutes.
+- **Access log.** Each time a clinic opens a record or submits a code, a row is written to `access_log`. The patient sees who did it, from which clinic and when.
 
-`test/access.test.js` runs over real HTTP against the server. Each test checks:
+The tests check all of this directly, as hand-written SQL run as each role (see *Tested*).
 
-- **Logins.** A wrong password or PIN is refused. A request with no token is refused. A patient cannot call clinic endpoints.
-- **The five steps.** The private note's text never appears in anything Shams receives, or in the patient's own app. A front-desk account cannot write a visit. A doctor's visit is always recorded under their own doctor id.
-- **Codes.** A code works once, for one clinic. The redemption is logged in the patient's access history.
-- **Revoke.** After a revoke, Shams cannot open the patient. For Ahmed, Shams then sees only the visit it wrote itself.
-- **Bookings.** Double-booking a doctor is refused. Cancelling requires a reason and stores who cancelled and when. A freed slot can be booked again.
-- **Patient PIN.** A patient registered at the desk can sign in with their new PIN.
-- **Database explorer.** It needs the examiner login, cannot change data, and never shows login tokens.
+## Database schema
 
-The suite passes on both database engines the app runs on: real PostgreSQL 16 and embedded PostgreSQL (PGlite).
+All in `schema.sql`. The application applies and versions it on start.
 
-## How access works (`access.js`, `auth.js`)
-
-- **Logins.** Passwords and PINs are stored as scrypt hashes. Signing in returns a random 256-bit token, kept in `user_session` for 14 days and sent as `Authorization: Bearer`. **Your clinic comes from your login, never from the URL**, so a Nile account cannot ask for Shams's data.
-- **Roles.**
-  - Front desk books, registers and redeems.
-  - Only a **doctor** writes visits, and always as themselves.
-  - A patient sees only their own record.
-  - The examiner account can only read the database explorer.
-- **Codes.** A code is 6 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`: no O, 0, I or 1. Redemption is one `UPDATE … WHERE redeemed_by_clinic_id IS NULL AND revoked = 0`, so only one clinic can ever claim a code.
-- **What a clinic with a grant can read.** Every visit's date, clinic, doctor and `shareable_summary`, plus all prescriptions.
-- **Private notes.** `private_note` is selected as `CASE WHEN v.clinic_id = @clinic THEN v.private_note END`. For another clinic's visit the database returns `NULL`, so the note never leaves the server. Complaint, diagnosis and follow-up date are withheld the same way.
-- **Revoking** sets `revoked = 1`. The clinic then sees only visits it wrote itself.
-- **Access history.** Every time a clinic opens a patient's record or redeems their code, a row goes into `access_log`. The patient sees it under **Access history**.
-
-## Database
-
-The ER-diagram entities are `clinic`, `doctor`, `patient`, `appointment`, `visit`, `prescription` and `access_grant`. The working application adds these, all in `schema.sql`:
-
-| Addition | Why |
+| Table | Purpose |
 |---|---|
-| `appointment.cancel_reason`, `cancelled_by`, `cancelled_at` | Cancelling records the reason, who cancelled and when |
-| `user_account` | Staff and patient logins, with role and a link to their clinic, doctor or patient |
-| `user_session` | Sign-in tokens |
-| `access_log` | Which clinic opened a patient's record, when, and who |
-| `follow_up_call` | Ticks on the follow-up call list: when and by whom |
+| `clinic`, `doctor` | Two clinics, three doctors (English and Arabic names) |
+| `patient` | Demographics. `mrn` (`MK-000001`) is unique and generated by the database. `home_clinic_id` is the registering clinic |
+| `patient_profile` | Allergies, chronic conditions, current medications, history; who updated it last |
+| `user_account` | Email, scrypt hash, role (`assistant`, `doctor`, `patient`, `examiner`), and a link to the clinic, doctor or patient. A CHECK makes the role match its links |
+| `user_session` | SHA-256 of each sign-in token, and its expiry |
+| `appointment` | Booked / checked in / completed / cancelled / did not attend. Walk-in flag, check-in time. A cancellation requires a reason, who cancelled and when |
+| `visit` | Consultation header: doctor, clinic, date, draft/final, `shareable_summary`, follow-up date |
+| `visit_clinical` | Complaint, examination, diagnosis, treatment plan |
+| `visit_private_note` | The private clinician note (separate table, own policy) |
+| `prescription` | One row per medicine: drug, dose, route, frequency, duration, instructions |
+| `follow_up` | Due date, reason; contact outcome (no answer / reached / declined / rebooked), who called and when, rebooked appointment |
+| `access_code` | 6-character code, expiry, used-at / by which clinic, cancelled-at |
+| `code_attempt` | Each code submission, for the rate limit |
+| `access_request` | Pending / approved / rejected |
+| `access_grant` | Active or revoked. A unique index allows only one active grant per patient and clinic |
+| `access_log` | Opened record / viewed shared history / requested access |
 
-## Deploy it (free, no credit card)
-
-The database goes on **Neon** and the app on **Render**. Both have free plans that don't need a card.
-
-**1. Database (Neon)**
-1. Go to [neon.tech](https://neon.tech) and sign up with GitHub. Create a project named `maak`; the default region is fine.
-2. On the project dashboard, click **Connect** and copy the connection string. It starts with `postgresql://`.
-
-**2. App (Render)**
-1. Go to [render.com](https://render.com) and sign up with GitHub.
-2. Click **New +**, then **Web Service**. Choose the `maak` repository.
-3. Fill in the form:
-   - **Build Command:** `npm ci`
-   - **Start Command:** `npm start`
-   - **Instance Type:** **Free**
-4. Under **Environment Variables**, add one variable:
-   - **Name:** `DATABASE_URL`
-   - **Value:** the string you copied from Neon
-5. Click **Deploy Web Service**. When it shows **Live**, open the address, which looks like `https://maak-xxxx.onrender.com`. The first start loads the demo data by itself.
-
-The links to give are that address followed by `/`, `/clinic/`, `/patient/`, `/api` and `/db`.
-
-Things to know about the free plans:
-
-- **Slow first load.** The free Render service sleeps after 15 minutes without visitors, so the first page after a pause takes about a minute to load. Open the site once before anyone tests it. Your data is kept: it lives in Neon.
-- **Reset button.** **Reset demo data** in the database explorer puts the demo data back.
-
-`render.yaml` is also included. It deploys the app and a Render database together, but Render asks for a card for that route.
+**Double booking.** Booking takes a per-doctor transaction lock (`pg_advisory_xact_lock`), then checks for overlapping open appointments inside the same transaction. Two simultaneous bookings for one doctor cannot both succeed. Walk-ins join the queue without a slot.
 
 ## Run it on a laptop
 
-Requires Node.js 20 or newer. No database server is needed: without `DATABASE_URL`, the app uses embedded PostgreSQL (PGlite) and stores its data in `data/`.
+Requires Node.js 20 or newer. No database server is needed: without `DATABASE_URL`, Ma'ak uses embedded PostgreSQL (PGlite) and keeps its data in `data/`.
 
 ```bash
 npm install
@@ -126,27 +141,118 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000/. Run `npm run reset` to reload the demo data.
+Open http://localhost:3000/. The demo data loads on the first start. **Reset demo data** in `/db` (or `npm run reset`) restores it.
+
+To use a real PostgreSQL server instead, set `DATABASE_URL=postgresql://…` before `npm start`.
+
+## Deploy for free: Vercel (Hobby) + Neon (Free)
+
+Neither service needs a credit card, and nothing here uses a paid feature.
+
+**1. Database: Neon.**
+1. On [neon.tech](https://neon.tech), open your project (or create one named `maak`; the default region is fine).
+2. Click **Connect**. Leave **Connection pooling** on, and copy the connection string. It starts with `postgresql://`.
+
+Supabase Free works the same way: use **Project Settings → Database → Connection string (Transaction pooler)**.
+
+**2. App: Vercel.**
+1. On [vercel.com](https://vercel.com), sign up with GitHub (Hobby plan).
+2. Click **Add New… → Project** and import the `maak` repository.
+3. Leave **Framework Preset** on **Other**, and leave the build and output settings empty. Vercel serves `public/` and runs `api/index.js` as a function.
+4. Open **Environment Variables** and add:
+   - **Name:** `DATABASE_URL`
+   - **Value:** the connection string from Neon
+5. Click **Deploy**. The first request creates the tables and loads the demo data, which can take a few seconds.
+
+The address looks like `https://maak-xxxx.vercel.app`. The links to give are:
+
+| Part | Link |
+|---|---|
+| Home | `https://maak-xxxx.vercel.app/` |
+| Clinic app | `/clinic/` |
+| Patient app | `/patient/` |
+| Back end | `/api` |
+| Database | `/db` |
+
+Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
+
+## Tested
+
+**API and database:** `npm test` (`test/access.test.js`), over real HTTP. It passes on embedded PostgreSQL and on PostgreSQL 16 (`TEST_DATABASE_URL=… npm test`).
+
+- **Sign-in.** A wrong password, a forged token, the examiner account in the apps and a patient account in the clinic app are all refused. Logout ends the session.
+- **The whole journey.** Register → book → overlapping booking refused → front desk cannot write or read consultations → draft is not visible to the patient → finalise → a final visit cannot be edited → the patient sees summary, prescriptions and reminder, never the private note → code → single use → a pending request gives no access → approve → Shams sees the summary and prescriptions but not the private note or diagnosis → revoke → Shams sees only its own visit → data persists for a new session.
+- **Direct database checks (Row Level Security).** These are hand-written SQL run as each user:
+  - A patient sees only themself and no private notes.
+  - Front desk reads no consultations and cannot read sessions.
+  - Shams reads no Nile private notes.
+  - A clinic cannot insert a grant for itself.
+- **Codes.** After 5 wrong codes the clinic is locked out (HTTP 429). An expired code is refused.
+- **Appointments.** Cancelling needs a reason and records who cancelled. A freed slot can be booked again; a cancelled appointment cannot be rescheduled. A walk-in joins the queue. The overdue follow-up is listed; outcome and rebooking work. Another clinic cannot touch the appointment.
+- **Explorer.** It is examiner-only and read-only, and never shows password hashes or tokens. "Run as" applies RLS.
+
+**Browser and accessibility:** `npm run test:browser` (`test/browser-journey.js`) drives the same journey through the real UI in Chromium, as three separate users. It also runs **axe-core against WCAG 2.0/2.1/2.2 A and AA** on 13 screens:
+
+- sign-in;
+- schedule;
+- patient record (front desk and doctor);
+- follow-ups;
+- consultation form;
+- record access;
+- patient home, record and sharing;
+- the shared record in Arabic (RTL);
+- the printed prescription.
+
+Result: **0 violations**.
+
+Checked by hand or by script, beyond axe:
+
+- **Keyboard.** Every action works with a keyboard alone. Focus is always visible (3 px outline). A skip link is the first item. Dialogs are native `<dialog>`: focus moves in, Esc closes, and focus returns to the button that opened them. After navigation, focus moves to the page heading.
+- **Reflow and zoom.**
+  - At 320 px wide (equal to 400% zoom) and at 640 px (200% zoom), no page scrolls sideways. Only wide data tables scroll inside their own box.
+  - All sizes are in `rem`, so the browser's text-size setting enlarges everything.
+  - The patient app also reflows at 200% text size on a 320 px phone.
+- **Not by colour alone.** Every status tag carries its word and usually an icon. The private note has a lock icon and a label. Errors carry an icon and text, and the field is marked `aria-invalid`.
+- **Contrast.** The primary colour `#11685E` on white is about 6.6:1; body text `#172C29` is about 14.7:1; every text colour pair used is at least 6.6:1.
+- **Screen readers.**
+  - Landmarks are header, nav, main and aside.
+  - Data tables have header cells.
+  - Status messages use `role="status"` / `aria-live`, and errors use `role="alert"`.
+  - The access code is read character by character, and the time left is announced each minute.
+  - In Arabic, `lang="ar"` and `dir="rtl"` are set on the page, and clinical free text keeps its own direction.
+- **Communication.** The patient presents the access code on screen, without speaking. Reminders are written in the app, with the clinic's phone number.
+
+Not done: a session with a real screen-reader user. Automated tools and the checks above do not replace that.
+
+## Known limitations
+
+- **No uploads.** The spec allowed this to be deferred, so there are no attachments, scans or lab files.
+- **Session tokens.** Tokens are kept in the browser's `localStorage`. An HttpOnly cookie would be stronger against cross-site scripting. The risk is reduced because every page escapes all user text before display.
+- **Reminders.** They appear only inside the app; there is no SMS, email or push (out of scope). The patient sees them when they open the app.
+- **Language.** Clinical free text appears exactly as the clinician typed it and is not translated (out of scope). The interface is fully bilingual.
+- **Time zone.** It is fixed to Africa/Cairo for all clinics.
+- **Account management.** There are no screens to manage staff accounts. Staff are created by the seed or directly in the database, and there is no password reset for staff.
+- **Revocation in an open page.** The API refuses access at once after a revoke. A Shams page that is already open notices within about 8 seconds.
+- **Free hosting.** The free Neon database pauses when idle, so the first request after a pause can take a few seconds.
+- **Prescriptions.** They are free text, with no drug database. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.
+- **Out of scope:** offline sync, OCR, AI, telemedicine, insurance, payments, pharmacy, labs, analytics, native apps, interoperability.
 
 ## Project layout
 
 ```
-schema.sql        tables, primary and foreign keys
-seed.js           demo data: 2 clinics, 3 doctors, 6 patients, visits, logins, 1 pre-redeemed grant
-access.js         the access rule, in SQL
-auth.js           password and PIN hashing, sessions
-server.js         Express: REST API, the two front ends, the landing page
-explorer.js       read-only database explorer at /db
-db.js, time.js    PostgreSQL (pg or PGlite), Cairo-time date helpers
-public/clinic/    clinic interface, printable prescription
-public/patient/   patient PWA: manifest, service worker, icons
-test/             node:test suite
-render.yaml       one-click deployment to Render
+schema.sql            tables, constraints, Row Level Security policies, secured database functions
+db.js                 PostgreSQL (pg) or embedded PGlite; per-request "run as user" transactions; migrations
+auth.js               password hashing, sessions
+server.js             Express REST API, landing page, API index
+explorer.js           /db read-only explorer with "run as user"
+seed.js, time.js      fictional demo data; clinic-time date helpers
+api/index.js          Vercel serverless entry point (vercel.json routes to it)
+public/shared.*       design system (colours, type, components), i18n engine, helpers
+public/i18n.js        English and Arabic interface text
+public/clinic/        clinic app and printable prescription
+public/patient/       patient app
+public/fonts/         IBM Plex Sans Arabic (Latin + Arabic), self-hosted
+test/                 API/database tests and the browser + accessibility journey
 ```
 
-**Stack:** Node.js, Express 5 and PostgreSQL, with vanilla JavaScript ES modules and no build step. The typeface is IBM Plex Sans Arabic, which covers Latin and Arabic and is bundled locally.
-
-## Scope
-
-- **Doses.** Seed prescriptions use common standard adult regimens, and they are the only doses in the system. Prescription fields are free text, and the app never suggests a dose.
-- **Not built, on purpose:** video calls, payments, lab ordering, insurance, pharmacy, multi-branch clinics, SMS or WhatsApp.
+**Stack.** Node.js, Express 5 and PostgreSQL. The front end is plain JavaScript ES modules with no build step. The typeface is IBM Plex Sans Arabic, and the icons are Lucide (inline SVG).

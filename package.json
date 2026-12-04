@@ -1,13 +1,14 @@
 {
   "name": "maak",
   "version": "1.0.0",
-  "description": "Ma'ak (معك) — clinic appointments and portable patient records for small outpatient clinics. A working web application: clinic app, patient app, REST API and PostgreSQL database.",
+  "description": "Ma'ak (معك): an electronic medical record for small outpatient clinics with a patient-controlled shared record. Clinic app, patient app, REST API and PostgreSQL with Row Level Security.",
   "private": true,
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "reset": "node seed.js",
-    "test": "node --test test/access.test.js"
+    "test": "node --test test/access.test.js",
+    "test:browser": "node test/browser-journey.js"
   },
   "engines": {
     "node": ">=20"
@@ -19,5 +20,8 @@
     "express": "^5.3.0",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "axe-core": "^4.10.2"
   }
 }

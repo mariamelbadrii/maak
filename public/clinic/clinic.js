@@ -1,785 +1,783 @@
-// Ma'ak — clinic interface (front desk + doctor). Vanilla JS, hash routing.
+// Ma'ak clinic app: front desk (assistant) and doctors. Desktop-first.
+// Permissions come from the signed-in account on the server; hiding a button here is only convenience.
 import {
-  api, html, raw, $, $$, ymd, addDays, addMonths, daysBetween,
-  fmtDate, fmtLong, fmtDay, fmtTime, relDay, age, nameHtml, toast, icon, store,
-  useSession, session, demoAccounts,
+  t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, ymd, addDays, daysBetween, fmtDate, fmtLong,
+  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts,
 } from '/shared.js';
 
 useSession('clinic');
+let ME = null;          // { user, clinic: {…, doctors}, lists }
+const main = () => $('#main');
+const isDoctor = () => ME && ME.user.role === 'doctor';
 
-const DAY_START = 9 * 60;   // 09:00
-const DAY_END = 22 * 60;    // 22:00
-const SLOT = 15;            // minutes per grid row
-const ROW_PX = 36;          // keep in sync with .cal --row
-const CANCEL_REASONS = ['Patient request', 'Patient did not attend', 'Doctor unavailable', 'Rescheduled', 'Clinic closed', 'Other'];
+// ================================================================ boot
+window.addEventListener('maak:signedout', () => { session.set(null); ME = null; showLogin(); });
+window.addEventListener('hashchange', route);
+boot();
 
-const S = { me: null, clinic: null, timer: null };
-const main = $('#main');
-const dlg = $('#dlg');
-const isDoctor = () => S.me && S.me.role === 'doctor';
-
-// ------------------------------------------------------------------ boot
-$$('[data-icon]').forEach((el) => { el.innerHTML = String(icon[el.dataset.icon]); });
-window.addEventListener('hashchange', () => S.me && route());
-window.addEventListener('maak:signedout', () => showLogin('Your session ended. Please sign in again.'));
-$('#btn-logout').onclick = async () => { await api('POST', '/api/auth/logout').catch(() => {}); session.set(null); showLogin(); };
-$('#btn-phone').onclick = showPhoneQr;
-dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
-start();
-
-async function start() {
+async function boot() {
   if (!session.get()) return showLogin();
   try {
-    const me = await api('GET', '/api/auth/me');
-    if (!me.clinic) { session.set(null); return showLogin('That is a patient account — use the patient app.'); }
-    S.me = me.user; S.clinic = me.clinic;
-  } catch { return showLogin(); }
+    ME = await api('GET', '/api/auth/me');
+    if (ME.user.role === 'patient') { session.set(null); return showLogin(); }
+    showApp();
+  } catch (e) {
+    if (e.offline) { document.body.innerHTML = msg('error', e.message).s; return; }
+    showLogin();
+  }
+}
+
+function langButton() {
+  return html`<button type="button" class="btn ghost lang-btn" id="lang" lang="${lang === 'ar' ? 'en' : 'ar'}">${icon.globe}${lang === 'ar' ? 'English' : 'العربية'}</button>`;
+}
+function wireLang(rerender) {
+  const b = $('#lang');
+  if (b) b.onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); rerender(); };
+}
+
+// ================================================================ sign in
+async function showLogin(prefill = '') {
+  document.title = `${t('clinic.title')} — Ma'ak`;
+  $('#app').hidden = true;
+  $('#app').innerHTML = '';
+  const box = $('#login');
+  box.hidden = false;
+  box.innerHTML = html`<main class="login-box card" aria-labelledby="login-h">
+    <div class="row"><a class="brand" href="/"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a><span class="spacer"></span>${langButton()}</div>
+    <h1 id="login-h">${t('clinic.signin')}</h1>
+    <p class="muted">${t('clinic.signin.lead')}</p>
+    <form id="login-form" class="stack" novalidate style="margin-top:1rem">
+      <div class="field"><label for="email">${t('email')}</label>
+        <input id="email" name="email" type="email" autocomplete="username" required value="${prefill}" dir="ltr"></div>
+      <div class="field"><label for="password">${t('password')}</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required dir="ltr"></div>
+      <div id="login-err" aria-live="assertive"></div>
+      <button class="btn primary big block" type="submit">${t('signin')}</button>
+    </form>
+    <details style="margin-top:1.2rem"><summary>${t('demo.accounts')}</summary><div id="demo" class="demo-list"></div></details>
+    <p class="small muted" style="margin-top:1rem">${t('clinic.patient.link')} <a href="/patient/">${t('patient.app')}</a></p>
+  </main>`.s;
+  wireLang(() => showLogin($('#email').value));
+  const form = $('#login-form');
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const err = $('#login-err');
+    const { email, password } = formData(form);
+    if (!email || !password) {
+      $('#email').setAttribute('aria-invalid', String(!email)); $('#password').setAttribute('aria-invalid', String(!password));
+      return showError(err, new Error(t('login.missing')));
+    }
+    try {
+      const r = await api('POST', '/api/auth/login', { email, password, app: 'clinic' });
+      session.set(r.token);
+      ME = await api('GET', '/api/auth/me');
+      location.hash = '#/today';
+      showApp();
+    } catch (e) { showError(err, e); }
+  };
+  const d = await demoAccounts();
+  if (d.staff && d.staff.length && $('#demo')) {
+    $('#demo').innerHTML = html`<p class="small muted">${t('demo.password')} <code dir="ltr">${d.password}</code></p>
+      ${d.staff.map((s) => html`<button type="button" class="btn" data-email="${s.email}"><span><b>${s.display_name}</b> — ${t(`role.${s.role}`)}<br><span class="small muted">${s.clinic_name}</span></span></button>`)}`.s;
+    $$('#demo [data-email]').forEach((b) => { b.onclick = () => { $('#email').value = b.dataset.email; $('#password').value = d.password; $('#password').focus(); }; });
+  }
+}
+
+// ================================================================ shell
+function showApp() {
   $('#login').hidden = true;
-  $('#app').hidden = false;
-  const tint = S.clinic.clinic_id === 1 ? 'nile' : 'shams';
-  $('#whoami').innerHTML = String(html`<span class="dot" style="background:var(--${tint})"></span>${S.clinic.name} <span class="area">· ${S.clinic.area}</span>`);
-  $('#user').innerHTML = String(html`<span>${S.me.display_name}</span><span class="pill ${isDoctor() ? 'booked' : 'neutral'}">${isDoctor() ? 'Doctor' : 'Front desk'}</span>`);
-  document.title = `Ma'ak — ${S.clinic.name}`;
-  refreshFollowupCount();
+  $('#login').innerHTML = '';
+  const app = $('#app');
+  app.hidden = false;
+  const c = ME.clinic;
+  app.innerHTML = html`<a class="skip" href="#main">${t('skip')}</a>
+    <header class="topbar">
+      <a class="brand" href="#/today"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a>
+      <div><div class="clinic-name">${pick(c.name, c.name_ar)}</div><div class="small muted">${ME.user.display_name} · ${t(`role.${ME.user.role}`)}</div></div>
+      <span class="spacer"></span>
+      ${langButton()}
+      <button class="btn" id="logout" type="button">${icon.logout}${t('signout')}</button>
+    </header>
+    <div class="shell">
+      <nav class="side" aria-label="${t('nav.label')}">
+        <a href="#/today" data-nav="today">${icon.calendar}${t('nav.today')}</a>
+        <a href="#/patients" data-nav="patients">${icon.users}${t('nav.patients')}</a>
+        <a href="#/followups" data-nav="followups">${icon.phone}${t('nav.followups')}</a>
+        <a href="#/access" data-nav="access">${icon.key}${t('nav.access')}</a>
+      </nav>
+      <main id="main" tabindex="-1"></main>
+    </div>`.s;
+  $('.skip').onclick = (e) => { e.preventDefault(); main().focus(); };
+  wireLang(() => { showApp(); });
+  $('#logout').onclick = async () => {
+    try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
+    session.set(null); ME = null; location.hash = ''; showLogin();
+  };
+  current = '';
   route();
 }
 
-// ------------------------------------------------------------------ sign in
-async function showLogin(message) {
-  clearInterval(S.timer);
-  S.me = null;
-  if (dlg.open) dlg.close();
-  $('#app').hidden = true;
-  const box = $('#login');
-  box.hidden = false;
-  box.innerHTML = String(html`<div class="login-card card">
-      <a class="brand" href="/"><span class="mark">معك</span><span>Ma'ak</span></a>
-      <h1>Clinic sign in</h1>
-      <p class="muted">Front desk and doctors. Patients use the <a href="/patient/">patient app</a>.</p>
-      <form id="lf" class="stack">
-        <label class="field"><span>Username</span><input type="text" name="username" autocomplete="username" autocapitalize="off" required></label>
-        <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
-        <p class="error-text" id="lmsg">${message || ''}</p>
-        <button class="btn primary lg block">Sign in</button>
-      </form>
-    </div>
-    <div class="demo-card card" id="demo" hidden></div>`);
-  const form = $('#lf');
-  const signIn = async (username, password) => {
-    $('#lmsg').textContent = '';
-    try {
-      const r = await api('POST', '/api/auth/login', { username, password });
-      session.set(r.token);
-      if (!location.hash) location.hash = '#/day';
-      start();
-    } catch (e) { $('#lmsg').textContent = e.message; }
-  };
-  form.onsubmit = (e) => { e.preventDefault(); signIn(form.username.value, form.password.value); };
-  form.username.focus();
-
-  const demo = await demoAccounts();
-  if (!demo.staff.length) return;
-  const byClinic = {};
-  for (const u of demo.staff) (byClinic[u.clinic_name] ||= []).push(u);
-  const d = $('#demo');
-  d.hidden = false;
-  d.innerHTML = String(html`<h2>Demo accounts</h2><p class="muted small">Password for all: <code>${demo.password}</code>. Click to sign in.</p>
-    ${Object.entries(byClinic).map(([clinic, users]) => html`<div class="demo-group"><div class="field-label">${clinic}</div>
-      ${users.map((u) => html`<button type="button" class="demo-btn" data-u="${u.username}"><b>${u.display_name}</b>
-        <span class="muted">${u.role === 'doctor' ? 'Doctor — writes visits' : 'Front desk'} · <code>${u.username}</code></span></button>`)}</div>`)}`);
-  $$('[data-u]', d).forEach((b) => (b.onclick = () => signIn(b.dataset.u, demo.password)));
-}
-
-// ------------------------------------------------------------------ router
-function route() {
-  clearInterval(S.timer);
-  const [path, qs] = (location.hash.slice(1) || '/day').split('?');
+let current = '';
+async function route() {
+  if (!ME) return;
+  const h = location.hash.replace(/^#\/?/, '') || 'today';
+  const [path, qs] = h.split('?');
   const q = new URLSearchParams(qs || '');
-  const parts = path.split('/').filter(Boolean);
-  const nav = parts[0] === 'patient' || parts[0] === 'visit' ? 'patients' : parts[0];
-  $$('.side a[data-nav]').forEach((a) => (a.dataset.nav === nav ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-  const views = { day: viewDay, patients: viewPatients, patient: viewPatient, visit: viewVisit, followups: viewFollowups, redeem: viewRedeem };
-  (views[parts[0]] || viewDay)(parts.slice(1), q).catch(showError);
+  const parts = path.split('/');
+  const section = { patient: 'patients', consult: 'patients', visit: 'patients' }[parts[0]] || parts[0];
+  $$('.side a').forEach((a) => (a.dataset.nav === section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  const focusMain = current !== h;
+  current = h;
+  clearInterval(route.timer);
+  try {
+    if (parts[0] === 'today') await viewToday(q.get('date') || ymd());
+    else if (parts[0] === 'patients' && parts[1] === 'new') await viewRegister();
+    else if (parts[0] === 'patients') await viewPatients(q.get('q') || '');
+    else if (parts[0] === 'patient') await viewPatient(Number(parts[1]));
+    else if (parts[0] === 'consult') await viewConsult({ patientId: Number(parts[1]), appointmentId: Number(q.get('appt')) || null });
+    else if (parts[0] === 'visit') await viewConsult({ visitId: Number(parts[1]) });
+    else if (parts[0] === 'followups') await viewFollowups();
+    else if (parts[0] === 'access') await viewAccess();
+    else { location.hash = '#/today'; return; }
+  } catch (e) {
+    main().innerHTML = msg('error', e.message).s;
+  }
+  if (focusMain) { const h1 = $('#main h1') || main(); h1.setAttribute('tabindex', '-1'); h1.focus(); }
 }
-const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+const setTitle = (s) => { document.title = `${s} — Ma'ak`; };
 
-function showError(e) {
-  if (e.code === 'auth') return;
-  main.innerHTML = String(html`<div class="card empty"><h2>Something went wrong</h2><p class="muted" style="margin-top:8px">${e.message}</p></div>`);
-}
+// ================================================================ TODAY: schedule + queue
+const STATUS_IC = { booked: icon.clock, checked_in: icon.walk, completed: icon.check, cancelled: icon.x, no_show: icon.x };
+const statusTag = (a) => tag(a.status, t(`appt.${a.status}`), STATUS_IC[a.status]);
 
-// ================================================================== DAY VIEW
-async function viewDay(_, q) {
-  const date = q.get('d') || ymd();
-  const appts = await api('GET', `/api/clinic/appointments?date=${date}`);
-  const docs = S.clinic.doctors;
-  const isToday = date === ymd();
-  const rows = (DAY_END - DAY_START) / SLOT;
-  const times = [];
-  for (let m = DAY_START; m < DAY_END; m += 60) times.push(`${String(m / 60).padStart(2, '0')}:00`);
-  const count = (s) => appts.filter((a) => a.status === s).length;
-  const remaining = (list) => list.filter((a) => a.status === 'booked' || a.status === 'walk_in').length;
-
-  main.innerHTML = String(html`
+async function viewToday(date) {
+  setTitle(t('nav.today'));
+  const [appts, queue] = await Promise.all([api('GET', `/api/clinic/appointments?date=${date}`), date === ymd() ? api('GET', '/api/clinic/queue') : null]);
+  const open = appts.filter((a) => a.status === 'booked' || a.status === 'checked_in').length;
+  main().innerHTML = html`
     <div class="page-head">
-      <div class="day-nav">
-        <button class="btn" data-day="${addDays(date, -1)}" aria-label="Previous day">${icon.left}</button>
-        <button class="btn" data-day="${ymd()}" ${isToday ? 'disabled' : ''}>Today</button>
-        <button class="btn" data-day="${addDays(date, 1)}" aria-label="Next day">${icon.right}</button>
-        <input type="date" id="pick-date" value="${date}" aria-label="Go to date">
+      <h1>${t('today.h')} <span class="muted" style="font-weight:400">— ${fmtLong(date)}</span></h1>
+      <div class="row">
+        <a class="btn flip" href="#/today?date=${addDays(date, -1)}" aria-label="${t('day.prev')}">${icon.left}</a>
+        <label class="sr-only" for="pick-date">${t('day.choose')}</label>
+        <input type="date" id="pick-date" value="${date}" style="width:auto">
+        <a class="btn flip" href="#/today?date=${addDays(date, 1)}" aria-label="${t('day.next')}">${icon.right}</a>
+        ${date !== ymd() ? html`<a class="btn" href="#/today">${t('rel.today')}</a>` : ''}
+        <span class="spacer"></span>
+        <button class="btn" type="button" id="walkin">${icon.walk}${t('walkin.add')}</button>
+        <button class="btn primary" type="button" id="book">${icon.plus}${t('book.h')}</button>
       </div>
-      <div class="day-title">${fmtLong(date)}</div>
-      <div class="spacer"></div>
-      <button class="btn" id="btn-walkin">${icon.walk} Add walk-in</button>
-      <button class="btn primary" id="btn-book">${icon.plus} New appointment</button>
     </div>
-    <div class="legend">
-      ${isToday ? html`<span class="remaining">${remaining(appts)} patient${remaining(appts) === 1 ? '' : 's'} remaining today</span>` : ''}
-      <span class="pill booked">${count('booked')} booked</span>
-      <span class="pill walk_in">${count('walk_in')} walk-in</span>
-      <span class="pill completed">${count('completed')} seen</span>
-      <span class="pill cancelled">${count('cancelled')} cancelled</span>
-      <span class="muted small" style="align-self:center">Click an empty slot to book. Click an appointment to reschedule or cancel.</span>
-    </div>
-    <div class="cal" style="grid-template-columns: 76px repeat(${docs.length}, minmax(220px, 1fr)); --row:${ROW_PX}px">
-      <div class="cal-head">
-        <div></div>
-        ${docs.map((d) => {
-          const mine = appts.filter((a) => a.doctor_id === d.doctor_id);
-          return html`<div><div class="doc-name">${d.name}</div><div class="doc-spec">${d.specialty}${isToday ? html` · <b>${remaining(mine)} left</b>` : ''}</div></div>`;
-        })}
-      </div>
-      <div class="cal-times" style="height:${rows * ROW_PX}px">${times.map((t) => html`<div class="t">${t}</div>`)}</div>
-      ${docs.map((d) => html`<div class="cal-col" data-doctor="${d.doctor_id}" style="height:${rows * ROW_PX}px">
-        ${layoutColumn(appts.filter((a) => a.doctor_id === d.doctor_id))}
-        ${isToday ? nowLine() : ''}
-      </div>`)}
-    </div>`);
+    <div class="today-grid">
+      <section aria-labelledby="sched-h">
+        <h2 id="sched-h" class="section-title">${t('schedule.h')} <span class="muted small">${t('schedule.count', { n: appts.length, open })}</span></h2>
+        ${appts.length ? html`<div class="table-wrap"><table class="data">
+          <caption class="sr-only">${t('schedule.h')} ${fmtLong(date)}</caption>
+          <thead><tr><th scope="col">${t('time')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('doctor')}</th><th scope="col">${t('reason')}</th><th scope="col">${t('status')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
+          <tbody>${appts.map((a) => html`<tr class="${a.status === 'cancelled' || a.status === 'no_show' ? 'dim' : ''}">
+            <td class="num"><b>${fmtTime(a.starts_at)}</b><div class="small muted">${a.duration_min} ${t('min')}</div></td>
+            <td><a href="#/patient/${a.patient_id}">${nameHtml(a.patient_name, a.patient_name_ar)}</a><div class="small muted ltr">${a.mrn}</div></td>
+            <td>${pick(a.doctor_name, a.doctor_name_ar)}</td>
+            <td>${a.reason || ''}${a.is_walk_in ? html` ${tag('walkin', t('walkin'))}` : ''}
+              ${a.status === 'cancelled' ? html`<div class="small muted">${t('cancelled.by', { reason: t(`cr.${a.cancel_reason}`), who: a.cancelled_by })}</div>` : ''}</td>
+            <td>${statusTag(a)}${a.checked_in_at && a.status === 'checked_in' ? html`<div class="small muted">${t('arrived')} ${fmtTime(a.checked_in_at)}</div>` : ''}</td>
+            <td class="actions">${apptActions(a)}</td></tr>`)}</tbody></table></div>`
+    : html`<div class="card empty">${t('schedule.empty')}</div>`}
+      </section>
+      ${queue ? html`<section aria-labelledby="queue-h" class="queue">
+        <h2 id="queue-h" class="section-title">${t('queue.h')}</h2>
+        <div class="card"><h3>${t('queue.waiting')} (${queue.waiting.length})</h3>
+          ${queue.waiting.length ? html`<ol class="queue-list">${queue.waiting.map((a) => html`<li><a href="#/patient/${a.patient_id}">${nameHtml(a.patient_name, a.patient_name_ar)}</a>
+            <div class="small muted">${pick(a.doctor_name, a.doctor_name_ar)} · ${t('arrived')} ${fmtTime(a.checked_in_at)}${a.is_walk_in ? ` · ${t('walkin')}` : ''}</div>
+            ${isDoctor() && a.doctor_id === ME.user.doctor_id ? html`<a class="btn small primary" href="#/consult/${a.patient_id}?appt=${a.appointment_id}">${icon.stethoscope}${t('consult.start')}</a>` : ''}</li>`)}</ol>`
+    : html`<p class="muted">${t('queue.none')}</p>`}</div>
+        <div class="card"><h3>${t('queue.expected')} (${queue.expected.length})</h3>
+          ${queue.expected.length ? html`<ul class="queue-list">${queue.expected.map((a) => html`<li><span class="num">${fmtTime(a.starts_at)}</span> · <a href="#/patient/${a.patient_id}">${nameHtml(a.patient_name, a.patient_name_ar)}</a><div class="small muted">${pick(a.doctor_name, a.doctor_name_ar)}</div></li>`)}</ul>`
+    : html`<p class="muted">${t('queue.none')}</p>`}</div>
+      </section>` : ''}
+    </div>`.s;
+  $('#pick-date').onchange = (e) => { if (e.target.value) location.hash = `#/today?date=${e.target.value}`; };
+  $('#book').onclick = () => bookDialog({ date: date < ymd() ? ymd() : date });
+  $('#walkin').onclick = () => bookDialog({ walkIn: true });
+  wireApptActions(appts);
+  if (date === ymd()) {
+    route.timer = setInterval(() => {
+      if (!$('#dlg').open && document.visibilityState === 'visible' && !main().contains(document.activeElement)) viewToday(date).catch(() => {});
+    }, 30000);
+  }
+}
 
-  $$('[data-day]').forEach((b) => (b.onclick = () => go(`#/day?d=${b.dataset.day}`)));
-  $('#pick-date').onchange = (e) => e.target.value && go(`#/day?d=${e.target.value}`);
-  const defaultDoc = S.me.doctor_id || docs[0].doctor_id;
-  $('#btn-book').onclick = () => openBooking({ date, doctor_id: defaultDoc, time: nextSlot(date) });
-  $('#btn-walkin').onclick = () => openBooking({ date: ymd(), doctor_id: defaultDoc, time: nextSlot(ymd()), walkIn: true });
-
-  $$('.cal-col').forEach((col) => {
-    const ghost = document.createElement('div');
-    ghost.className = 'ghost-slot'; ghost.hidden = true; col.append(ghost);
-    const slotAt = (e) => Math.max(0, Math.min(rows - 1, Math.floor((e.clientY - col.getBoundingClientRect().top) / ROW_PX)));
-    col.onmousemove = (e) => {
-      if (e.target.closest('.appt')) { ghost.hidden = true; return; }
-      const i = slotAt(e); ghost.hidden = false; ghost.style.top = `${i * ROW_PX + 1}px`;
-      ghost.textContent = `+ ${minToTime(DAY_START + i * SLOT)}`;
-    };
-    col.onmouseleave = () => { ghost.hidden = true; };
-    col.onclick = (e) => {
-      const el = e.target.closest('.appt');
-      if (el) return openBooking({ appointment: appts.find((a) => a.appointment_id === Number(el.dataset.id)) });
-      openBooking({ date, doctor_id: Number(col.dataset.doctor), time: minToTime(DAY_START + slotAt(e) * SLOT) });
+function apptActions(a) {
+  const b = (act, label, cls = '') => html`<button type="button" class="btn small ${cls}" data-act="${act}" data-id="${a.appointment_id}">${label}</button>`;
+  const main = [], more = [];
+  const open = a.status === 'booked' || a.status === 'checked_in';
+  if (a.status === 'booked') main.push(b('check_in', t('act.checkin'), 'primary'));
+  if (isDoctor() && a.doctor_id === ME.user.doctor_id && open) main.push(html`<a class="btn small ${a.status === 'checked_in' ? 'primary' : ''}" href="#/consult/${a.patient_id}?appt=${a.appointment_id}">${t('consult.start')}</a>`);
+  if (open) (a.status === 'checked_in' && !isDoctor() ? main : more).push(b('complete', t('act.complete')));
+  if (open) more.push(b('reschedule', t('act.reschedule')));
+  if (a.status === 'booked') more.push(b('no_show', t('act.noshow')));
+  if (open) more.push(b('cancel', t('act.cancel'), 'danger'));
+  if (a.status === 'cancelled' || a.status === 'no_show') main.push(b('restore', t('act.restore')));
+  return html`<div class="row" style="gap:.4rem;align-items:flex-start">${main}${more.length ? html`<details class="more"><summary class="btn small">${t('more')}<span class="sr-only"> — ${a.patient_name} ${fmtTime(a.starts_at)}</span></summary><div class="menu">${more}</div></details>` : ''}</div>`;
+}
+function wireApptActions(appts) {
+  $$('[data-act]', main()).forEach((btn) => {
+    btn.onclick = async () => {
+      const a = appts.find((x) => x.appointment_id === Number(btn.dataset.id));
+      const act = btn.dataset.act;
+      if (act === 'cancel') return cancelDialog(a);
+      if (act === 'reschedule') return bookDialog({ appointment: a });
+      try {
+        await api('POST', `/api/clinic/appointments/${a.appointment_id}/status`, { action: act });
+        toast(t(`done.${act}`, { name: pick(a.patient_name, a.patient_name_ar) }));
+        route();
+      } catch (e) { toast(e.message); }
     };
   });
-
-  if (isToday && !S.scrolledToday) {
-    S.scrolledToday = true;
-    const n = new Date();
-    const y = ((Math.max(DAY_START, n.getHours() * 60 + n.getMinutes() - 60) - DAY_START) / SLOT) * ROW_PX;
-    window.scrollTo({ top: Math.min(y, rows * ROW_PX) });
-  }
 }
 
-function layoutColumn(list) {
-  // Overlapping blocks (a cancelled slot that was re-booked) sit side by side.
-  const items = list.map((a) => ({ a, s: toMin(a.starts_at), e: toMin(a.starts_at) + a.duration_min })).sort((x, y) => x.s - y.s || x.e - y.e);
-  const clusters = [];
-  for (const it of items) {
-    const c = clusters[clusters.length - 1];
-    if (c && it.s < c.end) { c.items.push(it); c.end = Math.max(c.end, it.e); } else clusters.push({ items: [it], end: it.e });
-  }
-  const out = [];
-  for (const c of clusters) {
-    const lanes = [];
-    for (const it of c.items) {
-      let l = lanes.findIndex((end) => end <= it.s);
-      if (l === -1) { l = lanes.length; lanes.push(0); }
-      lanes[l] = it.e; it.lane = l;
-    }
-    for (const it of c.items) out.push(apptBlock(it.a, it.lane, lanes.length));
-  }
-  return out;
-}
-
-function apptBlock(a, lane, lanes) {
-  const top = ((toMin(a.starts_at) - DAY_START) / SLOT) * ROW_PX + 1;
-  const height = Math.max((a.duration_min / SLOT) * ROW_PX - 3, ROW_PX - 3);
-  const short = a.duration_min <= 15;
-  const w = 100 / lanes;
-  const tag = { walk_in: 'Walk-in', completed: 'Seen', cancelled: `Cancelled ${a.cancelled_at ? a.cancelled_at.slice(11) : ''}`, booked: '' }[a.status];
-  const title = `${fmtTime(a.starts_at)} · ${a.patient_name} · ${a.reason || ''}${a.status === 'cancelled' ? ` — cancelled ${a.cancelled_at || ''} (${a.cancel_reason || ''})` : ''}`;
-  return html`<button type="button" class="appt ${a.status} ${short ? 'short' : ''}" data-id="${a.appointment_id}"
-      style="top:${top}px;height:${height}px;left:calc(${lane * w}% + 4px);width:calc(${w}% - 8px)" title="${title}">
-    <span class="who" dir="auto">${fmtTime(a.starts_at)} ${a.patient_name}</span>
-    <span class="why" dir="auto">${a.status === 'cancelled' && a.cancel_reason ? a.cancel_reason : a.reason || ''}</span>
-    ${tag ? html`<span class="tag">${tag}</span>` : ''}
-  </button>`;
-}
-
-function nowLine() {
-  const n = new Date(); const m = n.getHours() * 60 + n.getMinutes();
-  if (m < DAY_START || m > DAY_END) return '';
-  return html`<div class="now-line" style="top:${((m - DAY_START) / SLOT) * ROW_PX}px"></div>`;
-}
-
-const toMin = (stamp) => Number(stamp.slice(11, 13)) * 60 + Number(stamp.slice(14, 16));
-const minToTime = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-function nextSlot(date) {
-  if (date !== ymd()) return '10:00';
-  const n = new Date(); const m = n.getHours() * 60 + n.getMinutes();
-  return minToTime(Math.min(Math.max(DAY_START, Math.ceil(m / SLOT) * SLOT), DAY_END - SLOT));
-}
-function timeOptions(selected) {
-  const out = [];
-  for (let m = DAY_START; m < DAY_END; m += 5) {
-    const t = minToTime(m);
-    if (m % SLOT === 0 || t === selected) out.push(html`<option ${t === selected ? 'selected' : ''}>${t}</option>`);
-  }
-  return out;
-}
-const statusLabel = (s) => ({ booked: 'Booked', walk_in: 'Walk-in', completed: 'Seen', cancelled: 'Cancelled' }[s]);
-const bindClose = () => $$('[data-close]', dlg).forEach((b) => b.addEventListener('click', () => dlg.close()));
-const errorBox = (el, e) => { el.innerHTML = String(html`<p class="error-text">${e.message}</p>`); };
-
-// ------------------------------------------------------------------ booking dialog
-function openBooking({ appointment, date, doctor_id, time, walkIn, patient }) {
-  const a = appointment;
-  const st = {
-    patient: a ? { patient_id: a.patient_id, name: a.patient_name, name_ar: a.patient_name_ar, phone: a.patient_phone } : patient || null,
-    newPatient: false,
-  };
-  const d0 = a ? a.starts_at.slice(0, 10) : date;
-  const t0 = a ? fmtTime(a.starts_at) : time;
-  const dur0 = a ? a.duration_min : 15;
-  const locked = a && (a.status === 'cancelled' || a.status === 'completed');
-  const title = a ? 'Appointment' : walkIn ? 'Add walk-in' : 'New appointment';
-
-  dlg.innerHTML = String(html`
-    <form id="bk">
-      <div class="dlg-head"><h2>${title}</h2>${a ? html`<span class="pill ${a.status}">${statusLabel(a.status)}</span>` : ''}
-        <div class="spacer"></div><button type="button" class="btn ghost" data-close aria-label="Close">${icon.x}</button></div>
-      <div class="dlg-body stack">
-        ${a && a.status === 'cancelled' ? html`<div class="warn">Cancelled by <b>${a.cancelled_by || '—'}</b> on ${a.cancelled_at ? `${fmtDate(a.cancelled_at)} at ${a.cancelled_at.slice(11)}` : '—'} · Reason: <b>${a.cancel_reason || '—'}</b></div>` : ''}
-        <div id="pt-slot"></div>
-        <div class="grid2">
-          <label class="field"><span>Doctor</span>
-            <select name="doctor_id" ${locked ? 'disabled' : ''}>${S.clinic.doctors.map((d) => html`<option value="${d.doctor_id}" ${d.doctor_id === (a ? a.doctor_id : doctor_id) ? 'selected' : ''}>${d.name}</option>`)}</select></label>
-          <label class="field"><span>Reason</span><input type="text" name="reason" dir="auto" value="${a ? a.reason || '' : ''}" ${locked ? 'disabled' : ''} placeholder="e.g. Blood pressure check / متابعة ضغط"></label>
-        </div>
-        <div class="grid3">
-          <label class="field"><span>Date</span><input type="date" name="date" value="${d0}" required ${locked ? 'disabled' : ''}></label>
-          <label class="field"><span>Time</span><select name="time" ${locked ? 'disabled' : ''}>${timeOptions(t0)}</select></label>
-          <label class="field"><span>Duration</span><select name="duration_min" ${locked ? 'disabled' : ''}>${[10, 15, 20, 30, 45, 60].map((m) => html`<option value="${m}" ${m === dur0 ? 'selected' : ''}>${m} min</option>`)}</select></label>
-        </div>
-        <div id="cancel-box" hidden>
-          <span class="field-label">Why is it being cancelled?</span>
-          <div class="chips">${CANCEL_REASONS.map((r) => html`<button type="button" class="chip" data-reason="${r}">${r}</button>`)}</div>
-        </div>
-        <div id="bk-msg"></div>
-      </div>
-      <div class="dlg-foot">
-        ${a ? html`
-          ${a.status === 'cancelled'
-            ? html`<button type="button" class="btn" id="bk-restore">Restore booking</button>`
-            : a.status !== 'completed' ? html`<button type="button" class="btn danger" id="bk-cancel">Cancel appointment</button>` : ''}
-          <a class="btn" href="#/patient/${a.patient_id}" data-close>${icon.file} Open record</a>
-          ${isDoctor() && !locked ? html`<a class="btn" href="#/visit/${a.patient_id}?appt=${a.appointment_id}" data-close>Start visit</a>` : ''}
-          <div class="spacer"></div>
-          ${locked ? '' : html`<button type="submit" class="btn primary">Save changes</button>`}`
-        : html`<div class="spacer"></div><button type="button" class="btn" data-close>Close</button>
-               <button type="submit" class="btn primary">${walkIn ? 'Add walk-in' : 'Book appointment'}</button>`}
-      </div>
-    </form>`);
-
-  const form = $('#bk', dlg);
-  const msg = $('#bk-msg', dlg);
-  const slot = $('#pt-slot', dlg);
-  const renderPatient = () => {
-    if (st.patient) {
-      slot.innerHTML = String(html`<span class="field-label">Patient</span><div class="chosen">
-        <div><strong>${nameHtml(st.patient.name, st.patient.name_ar)}</strong><div class="small muted num">${st.patient.phone}</div></div>
-        <div class="spacer"></div>${a ? '' : html`<button type="button" class="linkish" id="pt-change">Change</button>`}</div>`);
-      $('#pt-change', slot)?.addEventListener('click', () => { st.patient = null; renderPatient(); });
-    } else if (st.newPatient) {
-      slot.innerHTML = String(html`<div class="newpt"><div class="head">New patient — registered at ${S.clinic.name}<div class="spacer"></div>
-          <button type="button" class="linkish" id="np-back">Search instead</button></div>
-        ${newPatientFields(st.newPatient.name)}</div>`);
-      $('#np-back', slot).onclick = () => { st.newPatient = false; renderPatient(); };
-      if (st.newPatient.phone) $('[name=np_phone]', slot).value = st.newPatient.phone;
-      $('[name=np_name]', slot).focus();
-    } else {
-      slot.innerHTML = String(html`<label class="field patient-pick"><span>Patient</span>
-        <input type="search" id="pt-q" dir="auto" autocomplete="off" placeholder="Type 3 letters of the name, or a phone number">
-        <div class="results" id="pt-res" hidden></div></label>`);
-      patientSearch($('#pt-q', slot), $('#pt-res', slot), {
-        onPick: (p) => { st.patient = p; renderPatient(); },
-        onNew: (typed) => { st.newPatient = /\d/.test(typed) ? { name: '', phone: typed } : { name: typed }; renderPatient(); },
-      });
-      setTimeout(() => $('#pt-q', slot)?.focus(), 30);
-    }
-  };
-  renderPatient();
-
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    msg.innerHTML = '';
-    const f = new FormData(form);
-    const body = {
-      doctor_id: Number(f.get('doctor_id')), reason: f.get('reason'),
-      starts_at: `${f.get('date')} ${f.get('time')}`, duration_min: Number(f.get('duration_min')),
-    };
+function cancelDialog(a) {
+  const dlg = openDialog({
+    title: t('cancel.h'),
+    body: html`<form id="cnf" class="stack" novalidate>
+      <p>${nameHtml(a.patient_name, a.patient_name_ar)} — ${fmtDate(a.starts_at)} ${fmtTime(a.starts_at)}</p>
+      <div class="field"><label for="cr">${t('cancel.reason')}</label>
+        <select id="cr" name="cancel_reason" required><option value="">${t('choose')}</option>
+        ${ME.lists.cancel_reasons.map((r) => html`<option value="${r}">${t(`cr.${r}`)}</option>`)}</select></div>
+      <div id="cnf-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('keep')}</button><button type="submit" form="cnf" class="btn danger">${t('act.cancel')}</button>`,
+  });
+  $('#cnf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
     try {
+      await api('POST', `/api/clinic/appointments/${a.appointment_id}/status`, { action: 'cancel', cancel_reason: $('#cr').value });
+      dlg.close(); toast(t('done.cancel')); route();
+    } catch (e) { $('#cr').setAttribute('aria-invalid', 'true'); showError($('#cnf-err'), e); }
+  };
+}
+
+// Book / walk-in / reschedule. One dialog, three modes.
+function bookDialog({ date = ymd(), walkIn = false, appointment = null, patient = null }) {
+  const a = appointment;
+  const docs = ME.clinic.doctors;
+  const myDoc = isDoctor() ? ME.user.doctor_id : docs[0].doctor_id;
+  const title = a ? t('reschedule.h') : walkIn ? t('walkin.add') : t('book.h');
+  let chosen = patient;
+  const dlg = openDialog({
+    title, wide: true,
+    body: html`<form id="bf" class="stack" novalidate>
+      ${a ? html`<p><b>${nameHtml(a.patient_name, a.patient_name_ar)}</b> <span class="muted ltr">${a.mrn}</span></p>` : html`
+      <fieldset><legend>${t('patient')}</legend>
+        <div id="chosen"></div>
+        <div id="finder">
+          <div class="field"><label for="pq">${t('patients.search')}</label>
+            <input id="pq" type="search" autocomplete="off" aria-describedby="pq-hint"><span class="hint" id="pq-hint">${t('patients.search.hint')}</span></div>
+          <div id="pres" aria-live="polite"></div>
+          <label class="check"><input type="checkbox" id="isnew"> ${t('book.newpatient')}</label>
+          <div id="newp" hidden class="grid2">
+            <div class="field"><label for="np-name">${t('name.full')}</label><input id="np-name" name="np_name" type="text" autocomplete="off"></div>
+            <div class="field"><label for="np-phone">${t('phone')}</label><input id="np-phone" name="np_phone" type="tel" dir="ltr" autocomplete="off"></div>
+            <div class="field"><label for="np-dob">${t('dob')}</label><input id="np-dob" name="np_dob" type="date"></div>
+            <div class="field"><label for="np-sex">${t('sex')}</label><select id="np-sex" name="np_sex"><option value="">—</option><option value="F">${t('sex.F')}</option><option value="M">${t('sex.M')}</option></select></div>
+          </div>
+        </div>
+      </fieldset>`}
+      <div class="grid3">
+        <div class="field"><label for="bd">${t('doctor')}</label><select id="bd" name="doctor_id">${docs.map((d) => html`<option value="${d.doctor_id}" ${(a ? a.doctor_id : myDoc) === d.doctor_id ? raw('selected') : ''}>${pick(d.name, d.name_ar)}</option>`)}</select></div>
+        ${walkIn ? '' : html`
+        <div class="field"><label for="bdate">${t('date')}</label><input id="bdate" name="date" type="date" required min="${ymd()}" value="${a ? a.starts_at.slice(0, 10) : date}"></div>
+        <div class="field"><label for="btime">${t('time')}</label><input id="btime" name="time" type="time" required step="300" value="${a ? fmtTime(a.starts_at) : ''}"></div>
+        <div class="field"><label for="bdur">${t('duration')}</label><select id="bdur" name="duration_min">${[10, 15, 20, 30, 45, 60].map((m) => html`<option value="${m}" ${(a ? a.duration_min : 15) === m ? raw('selected') : ''}>${m} ${t('min')}</option>`)}</select></div>`}
+      </div>
+      <div class="field"><label for="breason">${t('reason')}</label><input id="breason" name="reason" type="text" maxlength="200" value="${a ? a.reason || '' : ''}"></div>
+      <p class="hint">${walkIn ? t('walkin.hint') : t('book.hint')}</p>
+      <div id="bf-err"></div>
+    </form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="bf" class="btn primary">${a ? t('save') : walkIn ? t('walkin.add') : t('book.do')}</button>`,
+  });
+
+  const showChosen = () => {
+    $('#chosen', dlg).innerHTML = chosen ? html`<p class="row"><b>${nameHtml(chosen.name, chosen.name_ar)}</b> <span class="muted ltr">${chosen.mrn}</span>
+      <button type="button" class="btn small" id="change">${t('change')}</button></p>`.s : '';
+    $('#finder', dlg).hidden = !!chosen;
+    if (chosen) $('#change', dlg).onclick = () => { chosen = null; showChosen(); $('#pq', dlg).focus(); };
+  };
+  if (!a) {
+    showChosen();
+    let tm;
+    $('#pq', dlg).oninput = (e) => {
+      clearTimeout(tm);
+      tm = setTimeout(async () => {
+        const val = e.target.value.trim();
+        const list = val.length >= 2 ? await api('GET', `/api/clinic/patients?q=${encodeURIComponent(val)}`).catch(() => []) : [];
+        $('#pres', dlg).innerHTML = val.length < 2 ? '' : list.length ? html`<ul class="pick-list">${list.map((p) => html`<li><button type="button" class="btn small" data-pid="${p.patient_id}">${t('choose')}<span class="sr-only"> ${p.name}</span></button>
+          ${nameHtml(p.name, p.name_ar)} <span class="muted small ltr">${p.mrn} · ${p.phone}</span></li>`)}</ul>`.s : html`<p class="muted small">${t('patients.none')}</p>`.s;
+        $$('[data-pid]', dlg).forEach((b) => { b.onclick = () => { chosen = list.find((p) => p.patient_id === Number(b.dataset.pid)); $('#isnew', dlg).checked = false; $('#newp', dlg).hidden = true; showChosen(); $('#bd', dlg).focus(); }; });
+      }, 250);
+    };
+    $('#isnew', dlg).onchange = (e) => { $('#newp', dlg).hidden = !e.target.checked; if (e.target.checked) $('#np-name', dlg).focus(); };
+  }
+
+  $('#bf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = formData($('#bf', dlg));
+    const err = $('#bf-err', dlg);
+    $$('[aria-invalid]', dlg).forEach((x) => x.removeAttribute('aria-invalid'));
+    try {
+      if (!walkIn && (!f.date || !f.time)) { (f.date ? $('#btime', dlg) : $('#bdate', dlg)).setAttribute('aria-invalid', 'true'); throw new Error(t('book.needtime')); }
+      const body = { doctor_id: Number(f.doctor_id), reason: f.reason };
+      if (!walkIn) { body.starts_at = `${f.date} ${f.time}`; body.duration_min = Number(f.duration_min); }
       if (a) {
         await api('PATCH', `/api/clinic/appointments/${a.appointment_id}`, body);
-        toast('Appointment updated');
-        dlg.close();
-      } else {
-        if (st.newPatient) body.new_patient = readNewPatient(slot);
-        else if (st.patient) body.patient_id = st.patient.patient_id;
-        else throw new Error('Choose a patient, or add a new one');
-        if (walkIn) body.status = 'walk_in';
-        const r = await api('POST', '/api/clinic/appointments', body);
-        toast(walkIn ? 'Walk-in added' : 'Appointment booked');
-        dlg.close();
-        if (r.pin) showPin(r.patient, r.pin);
+        dlg.close(); toast(t('done.reschedule')); route(); return;
       }
-      go(`#/day?d=${f.get('date')}`);
-    } catch (err) { errorBox(msg, err); }
-  };
-
-  $('#bk-cancel', dlg)?.addEventListener('click', () => {
-    $('#cancel-box', dlg).hidden = false;
-    $('#bk-cancel', dlg).hidden = true;
-  });
-  $$('[data-reason]', dlg).forEach((b) => (b.onclick = async () => {
-    try {
-      await api('PATCH', `/api/clinic/appointments/${a.appointment_id}`, { status: 'cancelled', cancel_reason: b.dataset.reason });
-      toast('Cancelled — the slot is free, the booking stays visible');
-      dlg.close(); route();
-    } catch (err) { errorBox(msg, err); }
-  }));
-  $('#bk-restore', dlg)?.addEventListener('click', async () => {
-    try {
-      await api('PATCH', `/api/clinic/appointments/${a.appointment_id}`, { status: 'booked' });
-      toast('Booking restored'); dlg.close(); route();
-    } catch (err) { errorBox(msg, err); }
-  });
-  bindClose();
-  dlg.showModal();
-}
-
-function newPatientFields(name = '') {
-  return html`<div class="stack">
-    <label class="field"><span>Full name — Arabic or English</span><input type="text" name="np_name" dir="auto" value="${name}" required placeholder="e.g. Hoda Kamal  /  هدى كمال"></label>
-    <div class="grid3">
-      <label class="field"><span>Phone</span><input type="tel" name="np_phone" inputmode="tel" required placeholder="010…"></label>
-      <label class="field"><span>Date of birth</span><input type="date" name="np_dob" max="${ymd()}"></label>
-      <div><span class="field-label">Sex</span><div class="seg" id="np-sex" role="group" aria-label="Sex">
-        <button type="button" data-sex="F" aria-pressed="false">Female</button><button type="button" data-sex="M" aria-pressed="false">Male</button></div></div>
-    </div></div>`;
-}
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('#np-sex [data-sex]');
-  if (!b) return;
-  $$('[data-sex]', b.parentElement).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-});
-function readNewPatient(root) {
-  const sex = $('#np-sex [aria-pressed="true"]', root);
-  return {
-    name: $('[name=np_name]', root).value, phone: $('[name=np_phone]', root).value,
-    date_of_birth: $('[name=np_dob]', root).value || null, sex: sex ? sex.dataset.sex : null,
-  };
-}
-
-// The patient's login for the patient app — shown once, at registration or on reset.
-function showPin(p, pin) {
-  dlg.innerHTML = String(html`<div class="dlg-head"><h2>Patient app login</h2></div>
-    <div class="dlg-body stack">
-      <p>Give this to <b>${nameHtml(p.name, p.name_ar)}</b> so they can open their record and generate access codes in the Ma’ak patient app.</p>
-      <div class="pin-box"><div><span class="field-label">Phone</span><b class="num">${p.phone}</b></div><div><span class="field-label">PIN</span><b class="pin num">${pin}</b></div></div>
-      <p class="muted small">The PIN is shown only now. It can be reset from the patient’s record.</p>
-    </div>
-    <div class="dlg-foot"><div class="spacer"></div><button class="btn primary" data-close>Done</button></div>`);
-  bindClose();
-  dlg.showModal();
-}
-
-function patientSearch(input, box, { onPick, onNew }) {
-  let seq = 0, items = [], active = -1;
-  const draw = (q) => {
-    const enough = q.replace(/\D/g, '').length >= 3 || q.length >= 3;
-    box.hidden = !q;
-    box.innerHTML = String(html`
-      ${items.map((p, i) => html`<button type="button" data-i="${i}" class="${i === active ? 'active' : ''}">
-        <strong>${nameHtml(p.name, p.name_ar)}</strong><span class="muted num small">${p.phone}</span>
-        <span class="spacer"></span><span class="muted small">${p.date_of_birth ? `${age(p.date_of_birth)} y` : ''}</span></button>`)}
-      ${!enough ? html`<button type="button" disabled class="muted">Keep typing — 3 letters or digits</button>` : ''}
-      ${enough && !items.length ? html`<button type="button" disabled class="muted">No patient found at this clinic</button>` : ''}
-      <button type="button" data-new class="new">${icon.plus} New patient${q && !/\d/.test(q) ? html` “<bdi>${q}</bdi>”` : ''}</button>`);
-  };
-  input.addEventListener('input', async () => {
-    const q = input.value.trim(); const my = ++seq; active = -1;
-    items = q.length >= 3 || q.replace(/\D/g, '').length >= 3 ? await api('GET', `/api/clinic/patients?q=${encodeURIComponent(q)}`) : [];
-    if (my === seq) draw(q);
-  });
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { active = Math.min(items.length - 1, active + 1); draw(input.value.trim()); e.preventDefault(); }
-    if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); draw(input.value.trim()); e.preventDefault(); }
-    if (e.key === 'Enter') { e.preventDefault(); if (items[active]) onPick(items[active]); else if (items.length === 1) onPick(items[0]); }
-  });
-  box.addEventListener('click', (e) => {
-    const b = e.target.closest('button'); if (!b || b.disabled) return;
-    if (b.hasAttribute('data-new')) onNew(input.value.trim()); else onPick(items[Number(b.dataset.i)]);
-  });
-}
-
-// ================================================================== PATIENTS
-async function viewPatients(_, q) {
-  const initial = q.get('q') || '';
-  main.innerHTML = String(html`
-    <div class="page-head"><h1>Patients</h1><span class="sub">Search by 3 letters of a name (Arabic or English) or a phone number</span>
-      <div class="spacer"></div><button class="btn primary" id="btn-reg">${icon.plus} Register patient</button></div>
-    <div class="search-big"><input type="search" id="q" dir="auto" autocomplete="off" value="${initial}" placeholder="e.g. Ahm, فاط, 0122…" aria-label="Search patients"></div>
-    <div class="plist card" id="plist" hidden></div>
-    <p class="muted small" style="margin-top:14px;max-width:640px">Only patients this clinic has registered, seen or booked — or who gave this clinic an access code — can be found here.</p>`);
-  const input = $('#q'), list = $('#plist');
-  let seq = 0;
-  const run = async () => {
-    const v = input.value.trim(); const my = ++seq;
-    history.replaceState(null, '', `#/patients${v ? `?q=${encodeURIComponent(v)}` : ''}`);
-    if (v.length < 3 && v.replace(/\D/g, '').length < 3) { list.hidden = true; return; }
-    const rows = await api('GET', `/api/clinic/patients?q=${encodeURIComponent(v)}`);
-    if (my !== seq) return;
-    list.hidden = false;
-    list.innerHTML = rows.length ? String(html`${rows.map((p) => html`<a href="#/patient/${p.patient_id}">
-        <span class="nm">${nameHtml(p.name, p.name_ar)}</span>
-        <span class="num">${p.phone}</span>
-        <span class="muted">${p.sex === 'F' ? 'Female' : p.sex === 'M' ? 'Male' : ''}${p.date_of_birth ? ` · ${age(p.date_of_birth)} y` : ''}</span>
-        <span class="muted small">${p.last_visit ? `Last visit ${fmtDate(p.last_visit)}` : 'No visits here yet'}</span></a>`)}`)
-      : String(html`<div class="empty">No match. <button class="linkish" id="reg-inline">Register “${v}”</button></div>`);
-    $('#reg-inline')?.addEventListener('click', () => openRegister(v));
-  };
-  input.addEventListener('input', run);
-  $('#btn-reg').onclick = () => openRegister(input.value.trim());
-  input.focus();
-  if (initial) run();
-}
-
-function openRegister(typed = '') {
-  const isPhone = /\d{3,}/.test(typed);
-  dlg.innerHTML = String(html`<form id="reg">
-    <div class="dlg-head"><h2>Register patient</h2><div class="spacer"></div><button type="button" class="btn ghost" data-close aria-label="Close">${icon.x}</button></div>
-    <div class="dlg-body">${newPatientFields(isPhone ? '' : typed)}<div id="reg-msg" style="margin-top:12px"></div></div>
-    <div class="dlg-foot"><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Register</button></div></form>`);
-  if (isPhone) $('[name=np_phone]', dlg).value = typed;
-  $('#reg', dlg).onsubmit = async (e) => {
-    e.preventDefault();
-    try {
-      const r = await api('POST', '/api/clinic/patients', readNewPatient(dlg));
+      if ($('#isnew', dlg).checked) body.new_patient = { name: f.np_name, phone: f.np_phone, date_of_birth: f.np_dob, sex: f.np_sex };
+      else if (chosen) body.patient_id = chosen.patient_id;
+      else { $('#pq', dlg).setAttribute('aria-invalid', 'true'); throw new Error(t('book.needpatient')); }
+      if (walkIn) body.walk_in = true;
+      const r = await api('POST', '/api/clinic/appointments', body);
       dlg.close();
+      toast(walkIn ? t('done.walkin') : t('done.book', { when: `${fmtDate(r.appointment.starts_at)} ${fmtTime(r.appointment.starts_at)}` }));
+      const day = r.appointment.starts_at.slice(0, 10);
+      const target = day === ymd() ? '#/today' : `#/today?date=${day}`;
+      if (location.hash === target) route(); else location.hash = target;
+    } catch (e) { showError(err, e); }
+  };
+}
+
+// ================================================================ PATIENTS: search + register
+async function viewPatients(q) {
+  setTitle(t('nav.patients'));
+  main().innerHTML = html`<div class="page-head"><h1>${t('nav.patients')}</h1>
+    <div class="row"><span class="spacer"></span><a class="btn primary" href="#/patients/new">${icon.plus}${t('register.h')}</a></div></div>
+    <form id="sf" role="search" class="row" style="max-width:44rem">
+      <label for="sq" class="sr-only">${t('patients.search')}</label>
+      <input id="sq" type="search" value="${q}" placeholder="${t('patients.search.ph')}" aria-describedby="sq-hint" style="flex:1">
+      <button class="btn" type="submit">${icon.search}${t('search')}</button>
+    </form>
+    <p class="hint" id="sq-hint">${t('patients.search.hint')}</p>
+    <div id="results" aria-live="polite" style="margin-top:1rem"></div>`.s;
+  const run = async (val) => {
+    const list = val.trim().length >= 2 ? await api('GET', `/api/clinic/patients?q=${encodeURIComponent(val)}`) : null;
+    $('#results').innerHTML = !list ? '' : list.length ? html`<p class="small muted">${t('results.n', { n: list.length })}</p><div class="table-wrap"><table class="data">
+      <thead><tr><th scope="col">${t('patient')}</th><th scope="col">${t('mrn')}</th><th scope="col">${t('phone')}</th><th scope="col">${t('age')}</th><th scope="col">${t('last.seen')}</th></tr></thead>
+      <tbody>${list.map((p) => html`<tr><td><a href="#/patient/${p.patient_id}">${nameHtml(p.name, p.name_ar)}</a>${p.via_grant ? html` ${tag('shared', t('shared.access'), icon.share)}` : ''}</td>
+        <td class="ltr">${p.mrn}</td><td class="ltr">${p.phone}</td><td>${age(p.date_of_birth) ?? '—'}</td><td>${p.last_seen ? fmtDate(p.last_seen) : '—'}</td></tr>`)}</tbody></table></div>`.s
+      : msg('info', t('patients.none')).s;
+  };
+  $('#sf').onsubmit = (e) => {
+    e.preventDefault();
+    history.replaceState(null, '', `#/patients?q=${encodeURIComponent($('#sq').value)}`);
+    current = location.hash.replace(/^#\/?/, '');
+    run($('#sq').value);
+  };
+  if (q) await run(q);
+}
+
+const profileFields = (p = {}) => html`
+  <div class="grid2">
+    <div class="field"><label for="pf-all">${t('profile.allergies')}</label><textarea id="pf-all" name="allergies" rows="2">${p.allergies || ''}</textarea></div>
+    <div class="field"><label for="pf-chr">${t('profile.chronic')}</label><textarea id="pf-chr" name="chronic_conditions" rows="2">${p.chronic_conditions || ''}</textarea></div>
+    <div class="field"><label for="pf-med">${t('profile.meds')}</label><textarea id="pf-med" name="current_medications" rows="2">${p.current_medications || ''}</textarea></div>
+    <div class="field"><label for="pf-his">${t('profile.history')}</label><textarea id="pf-his" name="medical_history" rows="2">${p.medical_history || ''}</textarea></div>
+  </div>`;
+
+async function viewRegister() {
+  setTitle(t('register.h'));
+  main().innerHTML = html`<div class="page-head"><h1>${t('register.h')}</h1></div>
+    <form id="rf" class="stack" novalidate style="max-width:52rem">
+      <fieldset><legend>${t('demographics')}</legend><div class="grid2">
+        <div class="field"><label for="r-name">${t('name.full')} <span aria-hidden="true">*</span></label><input id="r-name" name="name" type="text" required aria-required="true" autocomplete="off"></div>
+        <div class="field"><label for="r-namear">${t('name.ar')}</label><input id="r-namear" name="name_ar" type="text" dir="rtl" lang="ar" autocomplete="off"></div>
+        <div class="field"><label for="r-phone">${t('phone')} <span aria-hidden="true">*</span></label><input id="r-phone" name="phone" type="tel" dir="ltr" required aria-required="true" autocomplete="off"></div>
+        <div class="field"><label for="r-dob">${t('dob')}</label><input id="r-dob" name="date_of_birth" type="date" max="${ymd()}"></div>
+        <div class="field"><label for="r-sex">${t('sex')}</label><select id="r-sex" name="sex"><option value="">—</option><option value="F">${t('sex.F')}</option><option value="M">${t('sex.M')}</option></select></div>
+        <div class="field"><label for="r-email">${t('email')}</label><input id="r-email" name="email" type="email" dir="ltr" autocomplete="off" aria-describedby="r-email-h"><span class="hint" id="r-email-h">${t('register.email.hint')}</span></div>
+      </div><p class="hint" style="margin-top:.6rem">${t('required.note')}</p></fieldset>
+      <fieldset><legend>${t('profile.h')}</legend>${profileFields()}</fieldset>
+      <div id="rf-err"></div>
+      <div class="row"><button class="btn primary big" type="submit">${t('register.do')}</button><a class="btn" href="#/patients">${t('cancel')}</a></div>
+    </form>`.s;
+  $('#rf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = formData($('#rf'));
+    $$('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
+    try {
+      if (!f.name.trim()) { $('#r-name').setAttribute('aria-invalid', 'true'); throw new Error(t('err.name')); }
+      if (f.phone.replace(/\D/g, '').length < 8) { $('#r-phone').setAttribute('aria-invalid', 'true'); throw new Error(t('err.phone')); }
+      const r = await api('POST', '/api/clinic/patients', {
+        name: f.name, name_ar: f.name_ar, phone: f.phone, date_of_birth: f.date_of_birth, sex: f.sex, email: f.email,
+        profile: { allergies: f.allergies, chronic_conditions: f.chronic_conditions, current_medications: f.current_medications, medical_history: f.medical_history },
+      });
       location.hash = `#/patient/${r.patient.patient_id}`;
-      showPin(r.patient, r.pin);
-    } catch (err) { errorBox($('#reg-msg', dlg), err); }
+      if (r.login) setTimeout(() => showPassword(r.patient, r.login), 100);
+      else toast(t('done.register', { mrn: r.patient.mrn }));
+    } catch (e) { showError($('#rf-err'), e); }
   };
-  bindClose();
-  dlg.showModal();
-  $('[name=np_name]', dlg).focus();
 }
 
-// ------------------------------------------------------------------ patient page
-async function viewPatient([pid]) {
-  let last = '';
-  const draw = async (poll) => {
-    let data;
-    try { data = await api('GET', `/api/clinic/patients/${pid}${poll ? '?poll=1' : ''}`); }
-    catch (e) {
-      if (e.code !== 'no_access') throw e;
-      clearInterval(S.timer);
-      main.innerHTML = String(html`<div class="card" style="padding:28px 32px;max-width:760px">
-        <div class="banner revoked" style="margin-top:0">${icon.lock}<div><strong>No access to this patient.</strong><br>
-        ${S.clinic.name} has no visits of its own for this patient and holds no active access code. If the patient revoked access, the shared history is gone from this clinic.</div></div>
-        <div class="row" style="margin-top:18px"><a class="btn" href="#/patients">Back to patients</a><a class="btn" href="#/redeem">Redeem a code</a></div></div>`);
-      last = '403';
-      return;
-    }
-    const sig = JSON.stringify(data);
-    if (sig === last) return;
-    const wasShown = last && last !== '403';
-    last = sig;
-    renderPatient(data);
-    if (wasShown) toast('Record updated');
-  };
-  await draw(false);
-  S.timer = setInterval(() => draw(true).catch(() => {}), 4000); // reflects a patient revoking access live
+function showPassword(patient, login) {
+  openDialog({
+    title: t('login.created'),
+    body: html`<div class="stack"><p>${t('login.created.lead', { name: patient.name })}</p>
+      <dl class="kv"><dt>${t('email')}</dt><dd class="ltr"><b>${login.email}</b></dd><dt>${t('password')}</dt><dd class="ltr"><b class="code-like">${login.password}</b></dd></dl>
+      ${msg('warn', t('login.created.once'))}</div>`,
+    foot: html`<button type="button" class="btn primary" data-close autofocus>${t('done')}</button>`,
+  });
 }
 
-function renderPatient({ patient: p, access, visits, appointments }) {
-  const own = visits.filter((v) => !v.shared).length;
-  const shared = visits.length - own;
-  main.innerHTML = String(html`
-    <div class="card pt-head">
+// ================================================================ PATIENT RECORD (the EMR)
+async function viewPatient(id) {
+  const r = await api('GET', `/api/clinic/patients/${id}`);
+  const p = r.patient;
+  setTitle(p.name);
+  const shared = !r.access.own;
+  const prof = r.profile || {};
+  const nextAppt = r.appointments.filter((a) => a.status === 'booked' && a.starts_at >= `${ymd()} 00:00`).sort((x, y) => x.starts_at.localeCompare(y.starts_at))[0];
+  main().innerHTML = html`
+    <div class="page-head patient-head">
       <div>
         <h1>${nameHtml(p.name, p.name_ar)}</h1>
-        <div class="facts">
-          <span><b class="num">${p.phone}</b></span>
-          <span>${p.sex === 'F' ? 'Female' : p.sex === 'M' ? 'Male' : 'Sex not recorded'}</span>
-          <span>${p.date_of_birth ? html`Born ${fmtDate(p.date_of_birth)} · <b>${age(p.date_of_birth)} years</b>` : 'Date of birth not recorded'}</span>
-          <span class="muted">Registered at ${p.home_clinic_name}</span>
-        </div>
-        ${access.via_grant ? html`<div class="banner shared">${icon.share}<div><strong>Shared record.</strong> The patient gave ${S.clinic.name} an access code on ${fmtDate(access.since.slice(0, 10))}.
-          You see other clinics’ shareable summaries and prescriptions — never their private notes. The patient can revoke this at any time.</div></div>` : ''}
-        ${appointments.length ? html`<div class="upcoming">${appointments.map((a) => html`<span class="pill ${a.status}">${fmtDay(a.starts_at)} ${fmtTime(a.starts_at)} · ${a.doctor_name}</span>`)}</div>` : ''}
+        <p class="muted"><span class="ltr">${p.mrn}</span>${p.sex ? ` · ${t(`sex.${p.sex}`)}` : ''}${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })} (${fmtDate(p.date_of_birth)})` : ''} · <span class="ltr">${p.phone}</span></p>
+        <p class="small muted">${t('home.clinic')}: ${p.home_clinic_name}</p>
       </div>
-      <div class="row wrap" style="justify-content:flex-end">
-        <button class="btn" id="btn-pin" title="Issue a new PIN for the patient app">${icon.key} App PIN</button>
-        <button class="btn" id="btn-book-pt">${icon.calendar} Book</button>
-        ${isDoctor() ? html`<a class="btn primary" href="#/visit/${p.patient_id}">${icon.plus} New visit</a>`
-          : html`<span class="btn" aria-disabled="true" title="Visits are written by a doctor — sign in as a doctor">${icon.lock} Visits: doctors only</span>`}
+      <div class="row">
+        ${shared ? tag('shared', t('shared.since', { date: fmtDate(r.access.since) }), icon.share) : ''}
+        ${!shared ? html`<button class="btn" type="button" id="p-book">${icon.calendar}${t('book.h')}</button>` : ''}
+        ${isDoctor() ? html`<a class="btn primary" href="#/consult/${p.patient_id}">${icon.stethoscope}${t('consult.new')}</a>` : ''}
       </div>
     </div>
-    <div class="section-title"><h2>Visits</h2><span class="muted">${own} from this clinic${shared ? html` · <span class="pill shared">${shared} shared from other clinics</span>` : ''}</span></div>
-    ${visits.length ? visits.map(visitCard) : html`<div class="card empty">No visits yet.${isDoctor() ? html` <a href="#/visit/${p.patient_id}">Write the first visit</a>.` : ''}</div>`}
-  `);
-  $('#btn-book-pt').onclick = () => openBooking({ date: ymd(), doctor_id: S.me.doctor_id || S.clinic.doctors[0].doctor_id, time: nextSlot(ymd()), patient: p });
-  $('#btn-pin').onclick = async () => {
-    if (!confirm(`Issue a new patient-app PIN for ${p.name}? Their old PIN stops working.`)) return;
-    try { const r = await api('POST', `/api/clinic/patients/${p.patient_id}/pin`); showPin(p, r.pin); } catch (e) { toast(e.message); }
-  };
-  $$('[data-print]').forEach((b) => (b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}`, '_blank')));
+    ${shared ? msg('info', t('shared.explain')) : ''}
+    ${prof.allergies ? html`<div class="msg warn" role="note" style="margin-top:1rem">${icon.alert}<div><b>${t('profile.allergies')}:</b> ${prof.allergies}</div></div>` : ''}
+
+    <div class="record-grid">
+      <section aria-labelledby="hist-h">
+        <div class="section-title"><h2 id="hist-h">${t('history.h')}</h2></div>
+        ${r.visits === null ? msg('info', t('history.desk'))
+    : r.visits.length ? r.visits.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}
+      </section>
+      <aside aria-label="${t('patient.side')}">
+        <section class="card" aria-labelledby="prof-h">
+          <div class="row"><h2 id="prof-h" style="flex:1">${t('profile.h')}</h2>${!shared ? html`<button class="btn small" type="button" id="prof-edit">${icon.edit}${t('edit')}</button>` : ''}</div>
+          <dl class="kv stacked">
+            <dt>${t('profile.allergies')}</dt><dd>${prof.allergies || t('none.recorded')}</dd>
+            <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
+            <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
+            <dt>${t('profile.history')}</dt><dd>${prof.medical_history || t('none.recorded')}</dd>
+          </dl>
+          ${prof.updated_at ? html`<p class="small muted">${t('updated.by', { when: fmtStamp(prof.updated_at), who: prof.updated_by })}</p>` : ''}
+        </section>
+        <section class="card" aria-labelledby="ap-h">
+          <h2 id="ap-h">${t('appointments.h')}</h2>
+          ${nextAppt ? html`<p style="margin:.5rem 0"><b>${t('next')}:</b> ${fmtDate(nextAppt.starts_at)} ${fmtTime(nextAppt.starts_at)} — ${pick(nextAppt.doctor_name, nextAppt.doctor_name_ar)}</p>` : ''}
+          ${r.appointments.length ? html`<ul class="plain">${r.appointments.slice(0, 8).map((a) => html`<li><span class="num">${fmtDate(a.starts_at)} ${fmtTime(a.starts_at)}</span> ${statusTag(a)}<div class="small muted">${pick(a.doctor_name, a.doctor_name_ar)}${a.reason ? ` · ${a.reason}` : ''}</div></li>`)}</ul>`
+    : html`<p class="muted">${t('appointments.none')}</p>`}
+        </section>
+        <section class="card" aria-labelledby="fu-h">
+          <h2 id="fu-h">${t('followups.h')}</h2>
+          ${r.follow_ups.length ? html`<ul class="plain">${r.follow_ups.map((f) => html`<li><b>${fmtDate(f.due_date)}</b> ${fuTag(f)}<div class="small muted">${f.reason || ''} · ${f.doctor_name}</div></li>`)}</ul>`
+    : html`<p class="muted">${t('followups.none')}</p>`}
+        </section>
+        ${!shared ? html`<section class="card" aria-labelledby="app-h">
+          <h2 id="app-h">${t('patient.app')}</h2>
+          <p class="small muted" style="margin:.4rem 0 .7rem">${r.has_email ? t('papp.has') : t('papp.none')}</p>
+          <button class="btn" type="button" id="p-login">${icon.key}${r.has_email ? t('papp.reset') : t('papp.create')}</button>
+        </section>` : ''}
+      </aside>
+    </div>`.s;
+
+  if ($('#p-book')) $('#p-book').onclick = () => bookDialog({ patient: { patient_id: p.patient_id, name: p.name, name_ar: p.name_ar, mrn: p.mrn } });
+  if ($('#prof-edit')) $('#prof-edit').onclick = () => editProfile(p, prof);
+  if ($('#p-login')) $('#p-login').onclick = () => patientLogin(p);
+  $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=clinic&lang=${lang}`, '_blank'); });
+  // A revoke takes effect at once: poll quietly while a shared record is open.
+  if (shared) {
+    route.timer = setInterval(async () => {
+      try { await api('GET', `/api/clinic/patients/${id}?poll=1`); } catch (e) {
+        if (e.status === 403) { clearInterval(route.timer); main().innerHTML = msg('error', t('access.revoked.now')).s; }
+      }
+    }, 8000);
+  }
+}
+
+function fuTag(f) {
+  if (['open', 'no_answer', 'reached'].includes(f.status) && f.due_date < ymd()) return tag('overdue', t('fu.overdue'), icon.alert);
+  return tag(f.status, t(`fu.${f.status}`));
 }
 
 function visitCard(v) {
-  if (v.shared) {
-    return html`<article class="card visit is-shared">
-      <div class="visit-top"><span class="visit-date">${fmtDate(v.visit_date)}</span>
-        <span class="pill shared">Shared from ${v.clinic_name}</span>
-        <span class="muted">${v.doctor_name} · ${v.doctor_specialty}</span></div>
-      <div class="note-share"><div class="note-head">${icon.share} Shareable summary</div><p dir="auto">${v.shareable_summary || '— No summary was written for this visit.'}</p></div>
-      ${rxTable(v.prescriptions)}
-      <div class="withheld">${icon.lock} Private note and clinical details stay with ${v.clinic_name}.</div>
-    </article>`;
-  }
-  return html`<article class="card visit">
-    <div class="visit-top"><span class="visit-date">${fmtDate(v.visit_date)}</span><span class="muted">${v.doctor_name} · ${v.doctor_specialty}</span>
-      <div class="spacer"></div>${v.follow_up_due ? html`<span class="pill neutral">Follow-up ${fmtDate(v.follow_up_due)}</span>` : ''}
-      ${v.prescriptions.length ? html`<button class="btn" data-print="${v.visit_id}">${icon.print} Print prescription</button>` : ''}</div>
-    <dl class="kv"><dt>Complaint</dt><dd dir="auto">${v.complaint || '—'}</dd><dt>Diagnosis</dt><dd dir="auto">${v.diagnosis || '—'}</dd></dl>
-    <div class="notes2">
-      <div class="note-private"><div class="note-head">${icon.lock} Private clinical note — stays in this clinic</div><p dir="auto">${v.private_note || '—'}</p></div>
-      <div class="note-share"><div class="note-head">${icon.share} Shareable summary — what another clinic sees</div><p dir="auto">${v.shareable_summary || '—'}</p></div>
-    </div>
-    ${rxTable(v.prescriptions)}
+  return html`<article class="card visit" aria-labelledby="v${v.visit_id}">
+    <header class="row">
+      <h3 id="v${v.visit_id}" style="flex:1">${fmtLong(v.visit_date)}</h3>
+      ${v.status === 'draft' ? tag('draft', t('status.draft'), icon.edit) : tag('final', t('status.final'), icon.check)}
+      ${v.shared ? tag('shared', t('shared.from', { clinic: pick(v.clinic_name, v.clinic_name_ar) }), icon.share) : ''}
+    </header>
+    <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${v.doctor_specialty} · ${pick(v.clinic_name, v.clinic_name_ar)}</p>
+    ${v.has_clinical ? html`<dl class="kv clinical">
+      ${v.complaint ? html`<dt>${t('c.complaint')}</dt><dd>${v.complaint}</dd>` : ''}
+      ${v.examination ? html`<dt>${t('c.exam')}</dt><dd>${v.examination}</dd>` : ''}
+      ${v.diagnosis ? html`<dt>${t('c.diagnosis')}</dt><dd><b>${v.diagnosis}</b></dd>` : ''}
+      ${v.treatment_plan ? html`<dt>${t('c.plan')}</dt><dd>${v.treatment_plan}</dd>` : ''}
+    </dl>` : ''}
+    ${v.shareable_summary ? html`<div class="summary"><div class="label">${icon.share}${t('c.summary')}</div><p>${v.shareable_summary}</p></div>` : ''}
+    ${v.private_note ? html`<div class="private" style="margin-top:.7rem"><div class="label">${icon.lock}${t('c.private')}</div><p>${v.private_note}</p></div>` : ''}
+    ${v.prescriptions.length ? rxTable(v.prescriptions) : ''}
+    ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}${v.follow_up_reason ? ` — ${v.follow_up_reason}` : ''}</p>` : ''}
+    ${!v.shared && isDoctor() ? html`<div class="row" style="margin-top:.8rem">
+      ${v.status === 'draft' && v.doctor_id === ME.user.doctor_id ? html`<a class="btn small primary" href="#/visit/${v.visit_id}">${icon.edit}${t('draft.continue')}</a>` : ''}
+      ${v.status === 'final' ? html`<button type="button" class="btn small" data-print="${v.visit_id}">${icon.print}${t('rx.print')}</button>` : ''}
+    </div>` : ''}
   </article>`;
 }
 
-function rxTable(rx) {
-  if (!rx.length) return html`<p class="muted small rx-block">No prescription.</p>`;
-  return html`<div class="rx-block"><span class="field-label">Prescription</span><table class="rx">
-    <thead><tr><th>Drug</th><th>Dose</th><th>Frequency</th><th>Days</th></tr></thead>
-    <tbody>${rx.map((r) => html`<tr><td dir="auto"><b>${r.drug}</b></td><td dir="auto">${r.dose || '—'}</td><td dir="auto">${r.frequency || '—'}</td><td class="num">${r.days || '—'}</td></tr>`)}</tbody></table></div>`;
+const rxTable = (rx) => html`<div class="table-wrap" style="margin-top:.8rem"><table class="data rx">
+  <caption class="cap">${icon.pill} ${t('rx.h')}</caption>
+  <thead><tr><th scope="col">${t('rx.drug')}</th><th scope="col">${t('rx.dose')}</th><th scope="col">${t('rx.route')}</th><th scope="col">${t('rx.freq')}</th><th scope="col">${t('rx.duration')}</th><th scope="col">${t('rx.instr')}</th></tr></thead>
+  <tbody>${rx.map((r) => html`<tr><td><b>${r.drug}</b></td><td>${r.dose || ''}</td><td>${r.route ? t(`route.${r.route}`) : ''}</td><td>${r.frequency || ''}</td><td>${r.duration || ''}</td><td>${r.instructions || ''}</td></tr>`)}</tbody></table></div>`;
+
+function editProfile(p, prof) {
+  const dlg = openDialog({
+    title: t('profile.edit'), wide: true,
+    body: html`<form id="pf" class="stack">${profileFields(prof)}<div id="pf-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="pf" class="btn primary">${t('save')}</button>`,
+  });
+  $('#pf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await api('PUT', `/api/clinic/patients/${p.patient_id}/profile`, formData($('#pf', dlg))); dlg.close(); toast(t('saved')); route(); } catch (e) { showError($('#pf-err', dlg), e); }
+  };
 }
 
-// ================================================================== VISIT EDITOR (doctors)
-const FU = [
-  { key: 'none', label: 'No follow-up' },
-  { key: '1w', label: '1 week', f: (d) => addDays(d, 7) },
-  { key: '2w', label: '2 weeks', f: (d) => addDays(d, 14) },
-  { key: '3w', label: '3 weeks', f: (d) => addDays(d, 21) },
-  { key: '1m', label: '1 month', f: (d) => addMonths(d, 1) },
-  { key: '3m', label: '3 months', f: (d) => addMonths(d, 3) },
-];
-const FREQUENCIES = ['Once daily', 'Twice daily', 'Three times daily', 'Every 8 hours', 'Every 6 hours if needed', 'At night', 'Before breakfast', 'With meals'];
+function patientLogin(p) {
+  const dlg = openDialog({
+    title: t('papp.h'),
+    body: html`<form id="lf" class="stack" novalidate><p>${t('papp.lead')}</p>
+      <div class="field"><label for="l-email">${t('email')}</label><input id="l-email" name="email" type="email" dir="ltr" value="${p.email || ''}" required></div>
+      <div id="lf-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="lf" class="btn primary">${t('papp.issue')}</button>`,
+  });
+  $('#lf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { const login = await api('POST', `/api/clinic/patients/${p.patient_id}/login`, { email: $('#l-email').value }); dlg.close(); showPassword(p, login); route(); }
+    catch (e) { $('#l-email').setAttribute('aria-invalid', 'true'); showError($('#lf-err', dlg), e); }
+  };
+}
 
-async function viewVisit([pid], q) {
-  if (!isDoctor()) {
-    main.innerHTML = String(html`<div class="card empty"><h2>Visits are written by a doctor</h2>
-      <p class="muted" style="margin-top:8px">You are signed in as front desk. Sign out and sign in as a doctor of ${S.clinic.name} to record a visit.</p></div>`);
-    return;
+// ================================================================ CONSULTATION (doctor)
+async function viewConsult({ patientId, appointmentId, visitId }) {
+  if (!isDoctor()) { main().innerHTML = msg('error', t('consult.doctoronly')).s; return; }
+  let v = null;
+  if (visitId) {
+    v = await api('GET', `/api/clinic/visits/${visitId}`);
+    if (v.status !== 'draft') { location.hash = `#/patient/${v.patient_id}`; return; }
+    patientId = v.patient_id; appointmentId = v.appointment_id;
   }
-  const data = await api('GET', `/api/clinic/patients/${pid}?poll=1`);
-  const p = data.patient;
-  const apptId = Number(q.get('appt')) || null;
-  const appt = apptId ? (await api('GET', `/api/clinic/appointments?date=${ymd()}`)).find((a) => a.appointment_id === apptId) || null : null;
-  const me = S.clinic.doctors.find((d) => d.doctor_id === S.me.doctor_id);
-  const st = { fu: 'none' };
+  const r = await api('GET', `/api/clinic/patients/${patientId}?poll=1`);
+  const p = r.patient;
+  const prof = r.profile || {};
+  setTitle(t('consult.h'));
+  const rx = v && v.prescriptions.length ? v.prescriptions : [{}];
+  main().innerHTML = html`
+    <div class="page-head"><div><h1>${t('consult.h')}${v ? html` ${tag('draft', t('status.draft'), icon.edit)}` : ''}</h1>
+      <p class="muted">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${ME.user.display_name}</p></div>
+      <a class="btn" href="#/patient/${p.patient_id}">${t('consult.back')}</a></div>
+    ${prof.allergies || prof.current_medications ? html`<div class="msg warn" role="note">${icon.alert}<div>${prof.allergies ? html`<b>${t('profile.allergies')}:</b> ${prof.allergies}` : ''}${prof.current_medications ? html`<br><b>${t('profile.meds')}:</b> ${prof.current_medications}` : ''}</div></div>` : ''}
+    <form id="cf" class="stack consult" novalidate style="margin-top:1rem">
+      <div class="grid2"><div class="field"><label for="c-date">${t('c.date')}</label><input id="c-date" name="visit_date" type="date" max="${ymd()}" value="${v ? v.visit_date : ymd()}"></div></div>
+      <div class="field"><label for="c-complaint">${t('c.complaint')}</label><textarea id="c-complaint" name="complaint" rows="2">${v?.complaint || ''}</textarea></div>
+      <div class="field"><label for="c-exam">${t('c.exam')}</label><textarea id="c-exam" name="examination" rows="3">${v?.examination || ''}</textarea></div>
+      <div class="field"><label for="c-dx">${t('c.diagnosis')} <span class="hint">(${t('c.needed.final')})</span></label><input id="c-dx" name="diagnosis" type="text" value="${v?.diagnosis || ''}"></div>
+      <div class="field"><label for="c-plan">${t('c.plan')}</label><textarea id="c-plan" name="treatment_plan" rows="3">${v?.treatment_plan || ''}</textarea></div>
 
-  main.innerHTML = String(html`
-    <form class="editor" id="vf" autocomplete="off">
-      <div class="page-head"><a class="btn ghost" href="#/patient/${p.patient_id}">${icon.left} Back</a>
-        <h1>New visit — ${nameHtml(p.name, p.name_ar)}</h1>${appt ? html`<span class="pill booked">From ${fmtTime(appt.starts_at)} appointment</span>` : ''}</div>
-      <div class="card">
-        <div class="grid3" style="grid-template-columns: 1.2fr 0.8fr 2fr">
-          <label class="field"><span>Doctor</span><input type="text" value="${me ? me.name : S.me.display_name}" disabled></label>
-          <label class="field"><span>Visit date</span><input type="date" name="visit_date" value="${ymd()}" max="${ymd()}"></label>
-          <label class="field"><span>Complaint</span><input type="text" name="complaint" dir="auto" value="${appt ? appt.reason || '' : ''}" placeholder="What the patient came in with"></label>
+      <fieldset>
+        <legend>${t('rx.h')}</legend>
+        <p class="hint">${t('rx.hint')}</p>
+        <div id="rx-rows"></div>
+        <button type="button" class="btn small" id="rx-add" style="margin-top:.6rem">${icon.plus}${t('rx.add')}</button>
+      </fieldset>
+
+      <div class="field summary-field"><label for="c-sum">${icon.share} ${t('c.summary')} <span class="hint">(${t('c.needed.final')})</span></label>
+        <textarea id="c-sum" name="shareable_summary" rows="3" aria-describedby="c-sum-h">${v?.shareable_summary || ''}</textarea>
+        <span class="hint" id="c-sum-h">${t('c.summary.hint')}</span></div>
+
+      <div class="private field"><label class="label" for="c-priv">${icon.lock}${t('c.private')}</label>
+        <textarea id="c-priv" name="private_note" rows="3" aria-describedby="c-priv-h">${v?.private_note || ''}</textarea>
+        <span class="hint" id="c-priv-h" style="color:var(--private)">${t('c.private.hint')}</span></div>
+
+      <fieldset><legend>${t('c.followup')}</legend>
+        <div class="grid2">
+          <div class="field"><label for="c-fu">${t('c.followup.date')}</label><input id="c-fu" name="follow_up_due" type="date" min="${addDays(ymd(), 1)}" value="${v?.follow_up_due || ''}" aria-describedby="c-fu-h">
+            <div class="row" style="gap:.4rem;margin-top:.3rem" role="group" aria-label="${t('c.followup.quick')}">${[[7, '1w'], [14, '2w'], [30, '1m'], [90, '3m']].map(([d, k]) => html`<button type="button" class="btn small" data-fu="${d}">${t(`fu.in.${k}`)}</button>`)}</div>
+            <span class="hint" id="c-fu-h">${t('c.followup.hint')}</span></div>
+          <div class="field"><label for="c-fur">${t('c.followup.reason')}</label><input id="c-fur" name="follow_up_reason" type="text" maxlength="200" value="${v?.follow_up_reason || ''}"></div>
         </div>
-        <label class="field" style="margin-top:14px"><span>Diagnosis</span><input type="text" name="diagnosis" dir="auto"></label>
+      </fieldset>
+
+      <div id="cf-err"></div>
+      <div class="row sticky-actions">
+        <button type="submit" class="btn big" value="draft">${t('draft.save')}</button>
+        <button type="submit" class="btn primary big" value="final">${icon.check}${t('final.do')}</button>
+        <span class="hint">${t('final.hint')}</span>
       </div>
-      <div class="notes2">
-        <label class="note-private">
-          <div class="note-head">${icon.lock} Private clinical note — stays in this clinic</div>
-          <div class="note-help">Never shown to the patient or to any other clinic, even one holding an access code.</div>
-          <textarea name="private_note" dir="auto" placeholder="Working impressions, social context, anything for this clinic only"></textarea>
-        </label>
-        <label class="note-share">
-          <div class="note-head">${icon.share} Shareable summary — what another clinic sees</div>
-          <div class="note-help">Shown to the patient, and to any clinic the patient gives an access code.</div>
-          <textarea name="shareable_summary" dir="auto" placeholder="Findings, diagnosis and plan in words another doctor can rely on"></textarea>
-        </label>
-      </div>
-      <div class="card">
-        <div class="row" style="margin-bottom:6px"><h3>Prescription</h3><span class="muted small">Type exactly what you prescribe. The system never suggests doses.</span></div>
-        <table class="rx-edit"><thead><tr><th>Drug</th><th>Dose</th><th>Frequency</th><th>Days</th><th></th></tr></thead><tbody id="rx-rows"></tbody></table>
-        <datalist id="freqs">${FREQUENCIES.map((f) => html`<option value="${f}">`)}</datalist>
-        <button type="button" class="btn" id="rx-add">${icon.plus} Add line</button>
-      </div>
-      <div class="card">
-        <h3 style="margin-bottom:12px">Follow-up</h3>
-        <div class="seg fu-seg" role="group" aria-label="Follow-up interval">${FU.map((f) => html`<button type="button" data-fu="${f.key}" aria-pressed="${f.key === st.fu}">${f.label}</button>`)}</div>
-        <div class="fu-result" id="fu-result"></div>
-      </div>
-      <div id="vf-msg"></div>
-      <div class="save-bar"><button class="btn primary lg">${icon.check} Save visit</button><a class="btn lg" href="#/patient/${p.patient_id}">Discard</a></div>
-    </form>`);
+    </form>`.s;
 
   const rows = $('#rx-rows');
-  const addRow = () => {
-    const tr = document.createElement('tr');
-    tr.innerHTML = String(html`<td><input type="text" data-k="drug" dir="auto" placeholder="Drug"></td>
-      <td><input type="text" data-k="dose" dir="auto" placeholder="Dose"></td>
-      <td><input type="text" data-k="frequency" dir="auto" list="freqs" placeholder="Frequency"></td>
-      <td class="days"><input type="number" data-k="days" min="1" max="365" step="1" placeholder="Days"></td>
-      <td><button type="button" class="btn ghost" aria-label="Remove line">${icon.x}</button></td>`);
-    $('button', tr).onclick = () => tr.remove();
-    rows.append(tr);
-    return tr;
+  const renumber = () => $$('.rx-row', rows).forEach((row, i) => {
+    row.setAttribute('aria-label', t('rx.line', { n: i + 1 }));
+    row.querySelector('.rx-del').setAttribute('aria-label', t('rx.remove', { n: i + 1 }));
+  });
+  const addRow = (r = {}) => {
+    const div = document.createElement('div');
+    div.className = 'rx-row';
+    div.setAttribute('role', 'group');
+    div.innerHTML = html`
+      <label class="field">${t('rx.drug')}<input name="drug" type="text" value="${r.drug || ''}"></label>
+      <label class="field">${t('rx.dose')}<input name="dose" type="text" value="${r.dose || ''}"></label>
+      <label class="field">${t('rx.route')}<select name="route"><option value="">—</option>${ME.lists.routes.map((x) => html`<option value="${x}" ${r.route === x ? raw('selected') : ''}>${t(`route.${x}`)}</option>`)}</select></label>
+      <label class="field">${t('rx.freq')}<input name="frequency" type="text" value="${r.frequency || ''}"></label>
+      <label class="field">${t('rx.duration')}<input name="duration" type="text" value="${r.duration || ''}"></label>
+      <label class="field wide">${t('rx.instr')}<input name="instructions" type="text" value="${r.instructions || ''}"></label>
+      <button type="button" class="btn small ghost rx-del">${icon.trash}</button>`.s;
+    div.querySelector('.rx-del').onclick = () => { div.remove(); renumber(); $('#rx-add').focus(); };
+    rows.append(div);
+    renumber();
+    return div;
   };
-  addRow();
-  $('#rx-add').onclick = () => $('input', addRow()).focus();
+  rx.forEach((x) => addRow(x));
+  $('#rx-add').onclick = () => addRow().querySelector('input').focus();
+  $$('[data-fu]').forEach((b) => { b.onclick = () => { $('#c-fu').value = addDays($('#c-date').value || ymd(), Number(b.dataset.fu)); }; });
 
-  const form = $('#vf');
-  const fuDate = () => { const f = FU.find((x) => x.key === st.fu); return f.f ? f.f(form.visit_date.value || ymd()) : null; };
-  const drawFu = () => {
-    $$('[data-fu]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.fu === st.fu)));
-    const d = fuDate();
-    $('#fu-result').innerHTML = d
-      ? String(html`Follow-up due <b>${fmtLong(d)}</b> <span class="muted">(${daysBetween(form.visit_date.value || ymd(), d)} days)</span>`)
-      : '<span class="muted">No follow-up will be set.</span>';
-  };
-  $$('[data-fu]').forEach((b) => (b.onclick = () => { st.fu = b.dataset.fu; drawFu(); }));
-  form.visit_date.onchange = drawFu;
-  drawFu();
-
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const f = new FormData(form);
-    const prescriptions = $$('tr', rows).map((tr) => Object.fromEntries($$('input', tr).map((i) => [i.dataset.k, i.value.trim()])));
-    try {
-      await api('POST', `/api/clinic/patients/${p.patient_id}/visits`, {
-        visit_date: f.get('visit_date'), complaint: f.get('complaint'), diagnosis: f.get('diagnosis'),
-        private_note: f.get('private_note'), shareable_summary: f.get('shareable_summary'),
-        follow_up_due: fuDate(), prescriptions, appointment_id: apptId,
-      });
-      toast('Visit saved');
-      refreshFollowupCount();
-      go(`#/patient/${p.patient_id}`);
-    } catch (err) {
-      $('#vf-msg').innerHTML = String(html`<p class="error-text" style="margin:10px 0">${err.message}</p>`);
+  const form = $('#cf');
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const finalise = !!(ev.submitter && ev.submitter.value === 'final');
+    const f = formData(form);
+    const prescriptions = $$('.rx-row', rows).map((row) => Object.fromEntries($$('input,select', row).map((x) => [x.name, x.value])));
+    const body = {
+      visit_date: f.visit_date, complaint: f.complaint, examination: f.examination, diagnosis: f.diagnosis, treatment_plan: f.treatment_plan,
+      shareable_summary: f.shareable_summary, private_note: f.private_note, follow_up_due: f.follow_up_due, follow_up_reason: f.follow_up_reason,
+      prescriptions, finalise, appointment_id: appointmentId || undefined,
+    };
+    $$('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
+    if (finalise) {
+      const missing = [];
+      if (!f.diagnosis.trim()) { $('#c-dx').setAttribute('aria-invalid', 'true'); missing.push(t('c.diagnosis')); }
+      if (!f.shareable_summary.trim()) { $('#c-sum').setAttribute('aria-invalid', 'true'); missing.push(t('c.summary')); }
+      if (missing.length) return showError($('#cf-err'), new Error(t('final.missing', { list: missing.join(', ') })));
+      const ok = await confirmDialog({ title: t('final.confirm.h'), text: t('final.confirm'), ok: t('final.do') });
+      if (!ok) return;
     }
-  };
-}
-
-// ================================================================== FOLLOW-UPS
-async function viewFollowups() {
-  const data = await api('GET', '/api/clinic/followups');
-  const items = data.items;
-  const open = items.filter((i) => !i.called_at).length;
-  main.innerHTML = String(html`
-    <div class="page-head"><h1>Follow-up calls</h1>
-      <span class="sub">Due this week — ${fmtDate(data.today, { year: undefined })} to ${fmtDate(data.week_end, { year: undefined })} — plus anything overdue</span></div>
-    <p class="muted" style="margin:-10px 0 18px">${open} to call. Patients with a future appointment at ${S.clinic.name} drop off automatically.</p>
-    ${items.length ? html`<div class="card"><table class="fu-table">
-      <thead><tr><th style="width:64px">Called</th><th>Patient</th><th>Phone</th><th>Due</th><th>Reason</th><th>Doctor</th><th></th></tr></thead>
-      <tbody>${items.map((i) => {
-        const n = daysBetween(data.today, i.follow_up_due);
-        return html`<tr class="${i.called_at ? 'called' : ''}">
-          <td><button type="button" class="tick" data-tick="${i.visit_id}" aria-pressed="${!!i.called_at}" aria-label="Mark ${i.name} as called">${icon.check}</button></td>
-          <td class="nm">${nameHtml(i.name, i.name_ar)}${i.called_at ? html`<div class="small muted">Called ${i.called_at.slice(11)} by ${i.called_by || '—'}</div>` : ''}</td>
-          <td class="num"><a href="tel:${i.phone.replace(/\s/g, '')}">${i.phone}</a></td>
-          <td class="due ${n < 0 ? 'due-over' : n === 0 ? 'due-today' : ''}">${fmtDay(i.follow_up_due)}<div class="small ${n < 0 ? '' : 'muted'}">${n < 0 ? `Overdue ${-n} day${n === -1 ? '' : 's'}` : relDay(i.follow_up_due, data.today)}</div></td>
-          <td dir="auto">${i.reason || '—'}</td>
-          <td class="muted small doc">${i.doctor_name}</td>
-          <td><button type="button" class="btn" data-book="${i.patient_id}">Book</button></td></tr>`;
-      })}</tbody></table></div>`
-    : html`<div class="card empty">Nobody to call this week.</div>`}`);
-
-  $$('[data-tick]').forEach((b) => (b.onclick = async () => {
-    const called = b.getAttribute('aria-pressed') !== 'true';
-    await api('POST', `/api/clinic/followups/${b.dataset.tick}/called`, { called });
-    viewFollowups(); refreshFollowupCount();
-  }));
-  $$('[data-book]').forEach((b) => (b.onclick = () => {
-    const i = items.find((x) => x.patient_id === Number(b.dataset.book));
-    openBooking({ date: i.follow_up_due < data.today ? data.today : i.follow_up_due, doctor_id: S.me.doctor_id || S.clinic.doctors[0].doctor_id, time: '10:00',
-      patient: { patient_id: i.patient_id, name: i.name, name_ar: i.name_ar, phone: i.phone } });
-  }));
-}
-
-async function refreshFollowupCount() {
-  try {
-    const { items } = await api('GET', '/api/clinic/followups');
-    const n = items.filter((i) => !i.called_at).length;
-    const el = $('#fu-count'); el.hidden = !n; el.textContent = n;
-  } catch { /* ignore */ }
-}
-
-// ================================================================== REDEEM
-async function viewRedeem() {
-  main.innerHTML = String(html`
-    <div class="page-head"><h1>Redeem a patient code</h1></div>
-    <form class="card redeem" id="rf">
-      <p style="margin-bottom:18px">The patient reads out a 6-character code from the Ma’ak app. Redeeming it lets <b>${S.clinic.name}</b> read that patient’s
-        shareable summaries and prescriptions from every clinic — never another clinic’s private notes. Each code works once, for one clinic.</p>
-      <label class="field"><span>Code</span><input type="text" class="code-input" name="code" maxlength="7" autocomplete="off" spellcheck="false" placeholder="ABC 234" aria-describedby="rf-msg"></label>
-      <button class="btn primary lg block" style="margin-top:16px">${icon.key} Redeem</button>
-      <div id="rf-msg" style="margin-top:14px"></div>
-    </form>`);
-  const input = $('[name=code]');
-  input.focus();
-  input.oninput = () => {
-    const v = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    input.value = v.length > 3 ? `${v.slice(0, 3)} ${v.slice(3)}` : v;
-  };
-  $('#rf').onsubmit = async (e) => {
-    e.preventDefault();
-    const msg = $('#rf-msg');
     try {
-      const r = await api('POST', '/api/clinic/redeem', { code: input.value });
-      msg.innerHTML = String(html`<div class="redeem-ok"><strong>Access granted.</strong> ${S.clinic.name} can now read the shared record of
-        <b>${nameHtml(r.name, r.name_ar)}</b>.<div style="margin-top:12px"><a class="btn primary" href="#/patient/${r.patient_id}">Open record</a></div></div>`);
-      input.value = '';
-    } catch (err) { errorBox(msg, err); }
+      const out = v ? await api('PUT', `/api/clinic/visits/${v.visit_id}`, body) : await api('POST', `/api/clinic/patients/${p.patient_id}/visits`, body);
+      toast(finalise ? t('done.final') : t('done.draft'));
+      const target = finalise ? `#/patient/${p.patient_id}` : `#/visit/${out.visit_id}`;
+      if (location.hash === target) route(); else location.hash = target;
+    } catch (e) { showError($('#cf-err'), e); }
   };
 }
 
-// ================================================================== misc
-async function showPhoneQr() {
-  const c = await api('GET', '/api/clinic/connect');
-  dlg.innerHTML = String(html`
-    <div class="dlg-head"><h2>Open the patient app on a phone</h2><div class="spacer"></div><button type="button" class="btn ghost" data-close aria-label="Close">${icon.x}</button></div>
-    <div class="dlg-body"><div class="qr-box">${raw(c.svg)}<div class="stack">
-        <p>Scan with the phone’s camera, or type:</p><p><code>${c.url}</code></p>
-        <p class="muted small">Sign in with the patient’s phone number and PIN. On a phone, “Add to Home Screen” installs it as an app.</p></div></div></div>
-    <div class="dlg-foot"><div class="spacer"></div><button class="btn" data-close>Close</button></div>`);
-  bindClose();
-  dlg.showModal();
+// ================================================================ FOLLOW-UPS (front-desk work list)
+async function viewFollowups() {
+  setTitle(t('nav.followups'));
+  const r = await api('GET', '/api/clinic/followups');
+  main().innerHTML = html`<div class="page-head"><h1>${t('nav.followups')}</h1></div>
+    <p class="muted">${t('fu.lead', { end: fmtDate(r.week_end) })}</p>
+    ${r.items.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
+      <thead><tr><th scope="col">${t('fu.due')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('phone')}</th><th scope="col">${t('doctor')} / ${t('reason')}</th><th scope="col">${t('fu.last')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
+      <tbody>${r.items.map((f) => html`<tr>
+        <td><b>${fmtDate(f.due_date)}</b><div>${f.due_date < r.today ? tag('overdue', t('fu.overdue.n', { n: -daysBetween(r.today, f.due_date) }), icon.alert) : tag('due', relDay(f.due_date, r.today), icon.clock)}</div></td>
+        <td><a href="#/patient/${f.patient_id}">${nameHtml(f.name, f.name_ar)}</a><div class="small muted ltr">${f.mrn}</div></td>
+        <td><a class="ltr" href="tel:${f.phone.replace(/\s/g, '')}">${f.phone}</a></td>
+        <td>${pick(f.doctor_name, f.doctor_name_ar)}<div class="small muted">${f.reason || ''}</div></td>
+        <td>${f.status === 'open' ? html`<span class="muted">${t('fu.notyet')}</span>` : html`${tag(f.status, t(`fu.${f.status}`))}<div class="small muted">${fmtStamp(f.contacted_at)} · ${f.contacted_by}</div>${f.outcome_note ? html`<div class="small">${f.outcome_note}</div>` : ''}`}</td>
+        <td><div class="row" style="gap:.4rem"><button type="button" class="btn small" data-outcome="${f.follow_up_id}">${t('fu.record')}<span class="sr-only"> — ${f.name}</span></button><button type="button" class="btn small primary" data-rebook="${f.follow_up_id}">${t('fu.rebook')}<span class="sr-only"> — ${f.name}</span></button></div></td>
+      </tr>`)}</tbody></table></div>` : html`<div class="card empty" style="margin-top:1rem">${t('fu.empty')}</div>`}
+    ${r.resolved.length ? html`<h2 class="section-title">${t('fu.resolved')}</h2><ul class="plain card">${r.resolved.map((f) => html`<li>${nameHtml(f.name, f.name_ar)} — ${tag(f.status, t(`fu.${f.status}`))} <span class="small muted">${fmtStamp(f.contacted_at)} · ${f.contacted_by}</span></li>`)}</ul>` : ''}`.s;
+  $$('[data-outcome]').forEach((b) => { b.onclick = () => outcomeDialog(r.items.find((f) => f.follow_up_id === Number(b.dataset.outcome))); });
+  $$('[data-rebook]').forEach((b) => { b.onclick = () => rebookDialog(r.items.find((f) => f.follow_up_id === Number(b.dataset.rebook))); });
 }
 
-store.set('seen', true);
+function outcomeDialog(f) {
+  const dlg = openDialog({
+    title: t('fu.record.h', { name: pick(f.name, f.name_ar) }),
+    body: html`<form id="of" class="stack" novalidate>
+      <fieldset><legend>${t('fu.outcome')}</legend>
+        ${['no_answer', 'reached', 'declined'].map((s) => html`<label class="check"><input type="radio" name="status" value="${s}" ${f.status === s ? raw('checked') : ''}> ${t(`fu.${s}`)}</label>`)}
+      </fieldset>
+      <div class="field"><label for="o-note">${t('fu.note')}</label><textarea id="o-note" name="note" rows="2">${f.outcome_note || ''}</textarea></div>
+      <div id="of-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="of" class="btn primary">${t('save')}</button>`,
+  });
+  $('#of', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const d = formData($('#of', dlg));
+    try { await api('POST', `/api/clinic/followups/${f.follow_up_id}/outcome`, d); dlg.close(); toast(t('saved')); route(); } catch (e) { showError($('#of-err', dlg), e); }
+  };
+}
+
+function rebookDialog(f) {
+  const docs = ME.clinic.doctors;
+  const dlg = openDialog({
+    title: t('fu.rebook.h', { name: pick(f.name, f.name_ar) }),
+    body: html`<form id="rb" class="stack" novalidate><div class="grid3">
+      <div class="field"><label for="rb-doc">${t('doctor')}</label><select id="rb-doc" name="doctor_id">${docs.map((d) => html`<option value="${d.doctor_id}" ${d.doctor_id === f.doctor_id ? raw('selected') : ''}>${pick(d.name, d.name_ar)}</option>`)}</select></div>
+      <div class="field"><label for="rb-date">${t('date')}</label><input id="rb-date" name="date" type="date" min="${ymd()}" value="${f.due_date < ymd() ? ymd() : f.due_date}" required></div>
+      <div class="field"><label for="rb-time">${t('time')}</label><input id="rb-time" name="time" type="time" step="300" required></div>
+      </div><div id="rb-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="rb" class="btn primary">${t('book.do')}</button>`,
+  });
+  $('#rb', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const d = formData($('#rb', dlg));
+    try {
+      if (!d.time) { $('#rb-time').setAttribute('aria-invalid', 'true'); throw new Error(t('book.needtime')); }
+      await api('POST', `/api/clinic/followups/${f.follow_up_id}/rebook`, { doctor_id: Number(d.doctor_id), starts_at: `${d.date} ${d.time}` });
+      dlg.close(); toast(t('done.book', { when: `${fmtDate(d.date)} ${d.time}` })); route();
+    } catch (e) { showError($('#rb-err', dlg), e); }
+  };
+}
+
+// ================================================================ ACCESS: submit a patient's code, see requests
+async function viewAccess() {
+  setTitle(t('nav.access'));
+  const reqs = await api('GET', '/api/clinic/access-requests');
+  main().innerHTML = html`<div class="page-head"><h1>${t('nav.access')}</h1></div>
+    <div class="access-grid">
+      <section class="card" aria-labelledby="code-h">
+        <h2 id="code-h">${t('code.h')}</h2>
+        <p class="muted" style="margin:.4rem 0 1rem">${t('code.lead')}</p>
+        <form id="codef" class="stack" novalidate>
+          <div class="field"><label for="code">${t('code.label')}</label>
+            <input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="7" dir="ltr" class="code-input" aria-describedby="code-hint">
+            <span class="hint" id="code-hint">${t('code.hint')}</span></div>
+          <div id="code-out" aria-live="polite"></div>
+          <button class="btn primary big" type="submit">${t('code.submit')}</button>
+        </form>
+      </section>
+      <section aria-labelledby="req-h">
+        <h2 id="req-h" class="section-title">${t('req.h')}</h2>
+        ${reqs.length ? html`<div class="table-wrap"><table class="data">
+          <thead><tr><th scope="col">${t('req.when')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('status')}</th><th scope="col">${t('req.by')}</th></tr></thead>
+          <tbody>${reqs.map((q) => html`<tr><td>${fmtStamp(q.requested_at)}</td>
+            <td>${q.patient_name ? html`<a href="#/patient/${q.patient_id}">${nameHtml(q.patient_name, q.patient_name_ar)}</a>` : html`<span class="muted">${t('req.hidden')}</span>`}</td>
+            <td>${q.status === 'approved' ? (q.active ? tag('active', t('req.active'), icon.check) : tag('revoked', t('req.revoked'), icon.x)) : tag(q.status, t(`req.${q.status}`))}</td>
+            <td>${q.requested_by || ''}</td></tr>`)}</tbody></table></div>` : html`<div class="card empty">${t('req.none')}</div>`}
+      </section>
+    </div>`.s;
+  $('#codef').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const code = $('#code').value.replace(/[\s-]/g, '').toUpperCase();
+    const out = $('#code-out');
+    try {
+      const r = await api('POST', '/api/clinic/access-requests', { code });
+      $('#code').removeAttribute('aria-invalid');
+      out.innerHTML = msg('ok', t('code.sent', { name: r.first_name })).s;
+      $('#code').value = '';
+      setTimeout(() => { if (location.hash.startsWith('#/access')) route(); }, 4000);
+    } catch (e) { $('#code').setAttribute('aria-invalid', 'true'); showError(out, e); }
+  };
+  route.timer = setInterval(async () => {
+    if (document.visibilityState !== 'visible' || main().contains(document.activeElement)) return;
+    const now = await api('GET', '/api/clinic/access-requests').catch(() => null);
+    if (now && JSON.stringify(now) !== JSON.stringify(reqs)) route();
+  }, 6000);
+}

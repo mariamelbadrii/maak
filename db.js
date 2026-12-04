@@ -108,6 +108,7 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
     };
     db.close = () => pool.end();
   } else {
+    if (process.env.VERCEL) throw new Error('DATABASE_URL is not set. In Vercel: Settings → Environment Variables → add DATABASE_URL (the Neon or Supabase connection string), then redeploy.');
     const { PGlite } = await import('@electric-sql/pglite');
     const location = dir === undefined ? path.join(__dirname, 'data', 'pgdata') : dir;
     if (location) fs.mkdirSync(location, { recursive: true });
