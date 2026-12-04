@@ -2,8 +2,7 @@
 // Permissions come from the signed-in account on the server; hiding a button here is only convenience.
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, ymd, addDays, daysBetween, fmtDate, fmtLong,
-  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts,
-} from '/shared.js';
+  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog } from '/shared.js';
 
 useSession('clinic');
 let ME = null;          // { user, clinic: {…, doctors}, lists }
@@ -55,6 +54,7 @@ function showApp() {
       <div><div class="clinic-name">${pick(c.name, c.name_ar)}</div><div class="small muted">${ME.user.display_name} · ${t(`role.${ME.user.role}`)}</div></div>
       <span class="spacer"></span>
       ${langButton()}
+      <button class="btn ghost" id="chpw" type="button">${icon.key}${t('pw.change')}</button>
       <button class="btn" id="logout" type="button">${icon.logout}${t('signout')}</button>
     </header>
     <div class="shell">
@@ -68,6 +68,7 @@ function showApp() {
     </div>`.s;
   $('.skip').onclick = (e) => { e.preventDefault(); main().focus(); };
   wireLang(() => { showApp(); });
+  $('#chpw').onclick = changePasswordDialog;
   $('#logout').onclick = async () => {
     try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
     session.set(null); ME = null; location.hash = ''; showLogin();

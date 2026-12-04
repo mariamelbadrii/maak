@@ -36,6 +36,8 @@ Every account uses the password **`Maak#2026`**. The sign-in pages also list the
 
 Everyone signs in at **`/signin/`**: choose **Sign in as Patient, Front desk or Doctor**, then enter an email and password. The server checks that the account really has the chosen role and refuses it otherwise. There is no public registration and no role switcher after sign-in. Your role, clinic and patient record come from your account in the database.
 
+**Passwords.** Any signed-in user can **Change password** (needs the current password, at least 8 characters; their other devices are signed out). **Forgot password?** on the sign-in page explains the reset path: a patient asks the front desk, who checks their identity and issues a new temporary password (*Patients → Reset app login*); staff ask the clinic administrator. Ma'ak deliberately sends no reset emails or email PINs: a medical-record account is reset only after the clinic verifies the person, and sending real email would need a paid or keyed mail service (the demo addresses are fictional `.example` domains).
+
 ## The full journey (about 5 minutes)
 
 1. **Register and book (front desk).**

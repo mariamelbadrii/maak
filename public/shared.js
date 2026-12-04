@@ -193,3 +193,32 @@ export const icon = {
 export async function demoAccounts() {
   try { return await api('GET', '/api/demo-accounts'); } catch { return { staff: [], patients: [] }; }
 }
+
+// "Change password" for any signed-in account (patient, front desk, doctor).
+export function changePasswordDialog() {
+  const dlg = openDialog({
+    title: t('pw.change'),
+    body: html`<form id="pw-f" class="stack" novalidate>
+      <div class="field"><label for="pw-cur">${t('pw.current')}</label><input id="pw-cur" name="current" type="password" autocomplete="current-password" dir="ltr" required></div>
+      <div class="field"><label for="pw-new">${t('pw.new')}</label><input id="pw-new" name="next" type="password" autocomplete="new-password" dir="ltr" minlength="8" required aria-describedby="pw-hint"><span class="hint small muted" id="pw-hint">${t('pw.hint')}</span></div>
+      <div class="field"><label for="pw-new2">${t('pw.again')}</label><input id="pw-new2" name="again" type="password" autocomplete="new-password" dir="ltr" required></div>
+      <div id="pw-err"></div>
+    </form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="pw-f" class="btn primary">${t('pw.save')}</button>`,
+  });
+  $('#pw-f', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = formData(ev.target);
+    const err = $('#pw-err', dlg);
+    if (!f.current || !f.next) return showError(err, new Error(t('login.missing')));
+    if (f.next.length < 8) return showError(err, new Error(t('pw.hint')));
+    if (f.next !== f.again) return showError(err, new Error(t('pw.mismatch')));
+    try {
+      await api('POST', '/api/auth/password', { current: f.current, next: f.next });
+      $('.dlg-body', dlg).innerHTML = html`<p role="status">${t('pw.done')}</p>`.s;
+      $('.dlg-foot', dlg).innerHTML = html`<button type="button" class="btn primary" data-close>${t('close')}</button>`.s;
+      $('[data-close]', $('.dlg-foot', dlg)).onclick = () => dlg.close();
+      $('.dlg-foot [data-close]', dlg).focus();
+    } catch (e) { showError(err, e); }
+  };
+}

@@ -210,6 +210,19 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return { token, user: { role: user.role, display_name: user.display_name } };
   });
 
+  route('post', '/api/auth/password', 'public', 'Change your own password: {current, next}. Signs out your other devices.', async (req) => {
+    if (!req.user) throw new HttpError(401, 'Please sign in', { code: 'auth', ar: 'يرجى تسجيل الدخول' });
+    const b = req.body || {};
+    const next = String(b.next || '');
+    if (next.length < 8 || next.length > 200) {
+      throw new HttpError(400, 'The new password needs at least 8 characters', { code: 'weak_password', ar: 'كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف' });
+    }
+    if (!(await auth.login(db, req.user.email, b.current))) {
+      throw new HttpError(400, 'Your current password is not correct', { code: 'bad_current', ar: 'كلمة المرور الحالية غير صحيحة' });
+    }
+    await auth.setPassword(db, req.user.user_id, next, req.token);
+  });
+
   route('post', '/api/auth/logout', 'public', 'End this session (the bearer token stops working).', async (req) => {
     await auth.endSession(db, req.token);
   });

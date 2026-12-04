@@ -62,4 +62,10 @@ async function endSession(db, token) {
   if (token) await db.run('DELETE FROM user_session WHERE token_hash = @h', { h: sha(token) });
 }
 
-module.exports = { hashPassword, checkPassword, newPassword, login, createSession, userForToken, endSession, EMAIL };
+// New password for an account; every other session of that account ends.
+async function setPassword(db, userId, password, keepToken) {
+  await db.run('UPDATE user_account SET password_hash = @h WHERE user_id = @u', { h: hashPassword(password), u: userId });
+  await db.run('DELETE FROM user_session WHERE user_id = @u AND token_hash <> @k', { u: userId, k: keepToken ? sha(keepToken) : '' });
+}
+
+module.exports = { setPassword, hashPassword, checkPassword, newPassword, login, createSession, userForToken, endSession, EMAIL };

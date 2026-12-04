@@ -1,6 +1,6 @@
 // One sign-in page for everyone. "Sign in as" picks Patient, Front desk or Doctor;
 // the server checks that the account really has that role, then the right app opens.
-import { t, lang, setLang, api, useSession, session, html, raw, $, $$, formData, showError, nameHtml, icon, demoAccounts } from '/shared.js';
+import { t, lang, setLang, api, useSession, session, html, raw, $, $$, formData, showError, nameHtml, icon, demoAccounts, openDialog } from '/shared.js';
 
 const ROLES = [
   { id: 'patient', icon: icon.users, app: 'patient', go: '/patient/' },
@@ -30,6 +30,7 @@ async function render(email = '') {
       <div class="field"><label for="password">${t('password')}</label><input id="password" name="password" type="password" autocomplete="current-password" dir="ltr" required></div>
       <div id="sf-err"></div>
       <button class="btn primary big block" type="submit" id="go">${t('si.go', { role: t(`si.${role}`) })}</button>
+      <button type="button" class="btn ghost" id="forgot">${t('pw.forgot')}</button>
     </form>
     <p class="small muted" style="margin-top:.9rem">${t('si.noreg')}</p>
     <details style="margin-top:1rem" id="demo-d"><summary>${t('demo.accounts')}</summary><div id="demo" class="demo-list"></div></details>
@@ -46,6 +47,11 @@ async function render(email = '') {
     };
   });
   $('#sf').onsubmit = submit;
+  $('#forgot').onclick = () => openDialog({
+    title: t('pw.forgot'),
+    body: html`<p>${t(role === 'patient' ? 'pw.forgot.patient' : 'pw.forgot.staff')}</p><p class="small muted">${t('pw.forgot.why')}</p>`,
+    foot: html`<button type="button" class="btn primary" data-close>${t('close')}</button>`,
+  });
   if (!demo) demo = await demoAccounts();
   fillDemo();
 }

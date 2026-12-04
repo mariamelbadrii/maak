@@ -58,6 +58,20 @@ test('sign-in: wrong password, bad token, examiner and wrong app are refused; lo
   assert.equal((await call('GET', '/api/auth/me', { token: t })).status, 401);
 });
 
+test('change password: needs the current one, signs out other devices, old password stops working', async () => {
+  const a = await login(SAMAR);
+  const b = await login(SAMAR);
+  assert.equal((await call('POST', '/api/auth/password', { body: { current: PASSWORD, next: 'x' } })).status, 401);
+  assert.equal((await call('POST', '/api/auth/password', { token: a, body: { current: 'wrong-one', next: 'NewPass#2026' } })).body.code, 'bad_current');
+  assert.equal((await call('POST', '/api/auth/password', { token: a, body: { current: PASSWORD, next: 'short' } })).body.code, 'weak_password');
+  assert.equal((await call('POST', '/api/auth/password', { token: a, body: { current: PASSWORD, next: 'NewPass#2026' } })).status, 200);
+  assert.equal((await call('GET', '/api/auth/me', { token: a })).status, 200, 'this device stays signed in');
+  assert.equal((await call('GET', '/api/auth/me', { token: b })).status, 401, 'other devices are signed out');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: SAMAR, password: PASSWORD } })).status, 401);
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: SAMAR, password: 'NewPass#2026' } })).status, 200);
+  await call('POST', '/api/auth/password', { token: a, body: { current: 'NewPass#2026', next: PASSWORD } });
+});
+
 test('full journey: register → book → consult → patient sees → code → request → approve → share → revoke → denied', async () => {
   const nadia = await login(NADIA);
   const mona = await login(MONA);

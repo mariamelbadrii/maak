@@ -3,8 +3,7 @@
 // released (finalised) record. Private clinician notes never reach this app.
 import {
   t, lang, setLang, pick, api, session, useSession, html, $, $$, fmtDate, fmtLong, fmtTime,
-  fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts,
-} from '/shared.js';
+  fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts, changePasswordDialog } from '/shared.js';
 
 useSession('patient');
 let TAB = 'home';
@@ -51,6 +50,7 @@ function shell(me) {
       <span class="brand"><span class="mark" aria-hidden="true">معك</span><span class="sr-only">Ma'ak</span></span>
       <div class="who"><b><bdi>${pick(me.patient.name, me.patient.name_ar)}</bdi></b><div class="small muted ltr">${me.patient.mrn}</div></div>
       ${langBtn()}
+      <button type="button" class="btn ghost" id="chpw" aria-label="${t('pw.change')}">${icon.key}<span class="hide-xs">${t('pw.change')}</span></button>
       <button type="button" class="btn ghost" id="out" aria-label="${t('signout')}">${icon.logout}<span class="hide-xs">${t('signout')}</span></button>
     </header>
     <main id="view" tabindex="-1"></main>
@@ -61,6 +61,7 @@ function shell(me) {
     </nav>`.s;
   $('.skip').onclick = (e) => { e.preventDefault(); view().focus(); };
   $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); shell(ME); };
+  $('#chpw').onclick = changePasswordDialog;
   $('#out').onclick = async () => {
     try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
     session.set(null); location.hash = ''; showLogin();
