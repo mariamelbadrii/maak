@@ -178,6 +178,10 @@ The address looks like `https://maak-xxxx.vercel.app`. The links to give are:
 
 Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
 
+## Or deploy on Render
+
+`render.yaml` describes a Render web service plus a Render PostgreSQL database (`npm ci`, `npm start`, health check `/api/health`, `DATABASE_URL` wired automatically). Open https://render.com/deploy?repo=https://github.com/mariamelbadrii/maak, or push to a service already created from it. On first start the server creates the tables and loads the demo data. Free Render web services sleep after 15 minutes idle (the first request then takes about a minute) and a free Render database expires after 30 days.
+
 ## Tested
 
 **API and database:** `npm test` (`test/access.test.js`), over real HTTP. It passes on embedded PostgreSQL and on PostgreSQL 16 (`TEST_DATABASE_URL=… npm test`).

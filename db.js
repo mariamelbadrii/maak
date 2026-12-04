@@ -24,7 +24,11 @@ const ALL_TABLES = ['access_log', 'access_grant', 'access_request', 'code_attemp
 const PREPARE = `
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maak_app') THEN CREATE ROLE maak_app NOLOGIN; END IF;
-  IF NOT pg_has_role(current_user, 'maak_app', 'MEMBER') THEN EXECUTE format('GRANT maak_app TO %I', current_user); END IF;
+  -- PostgreSQL 16+: a non-superuser (Render, Neon, Supabase) that creates a role is not allowed to
+  -- SET ROLE to it unless granted WITH SET TRUE.
+  IF current_setting('server_version_num')::int >= 160000 THEN
+    IF NOT pg_has_role(current_user, 'maak_app', 'SET') THEN EXECUTE format('GRANT maak_app TO %I WITH SET TRUE', current_user); END IF;
+  ELSIF NOT pg_has_role(current_user, 'maak_app', 'MEMBER') THEN EXECUTE format('GRANT maak_app TO %I', current_user); END IF;
 END $$;
 DROP TABLE IF EXISTS ${ALL_TABLES.join(', ')} CASCADE;
 DO $$ DECLARE r record; BEGIN

@@ -1,0 +1,25 @@
+# Render deploy: https://render.com/deploy?repo=https://github.com/mariamelbadrii/maak
+# A web service (front end + API + database explorer) and a PostgreSQL database, both on free plans.
+services:
+  - type: web
+    name: maak
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TZ
+        value: Africa/Cairo
+      - key: DATABASE_URL
+        fromDatabase:
+          name: maak-db
+          property: connectionString
+
+databases:
+  - name: maak-db
+    plan: free
+    databaseName: maak
+    user: maak
