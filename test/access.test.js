@@ -308,3 +308,224 @@ test('joining: a hospital applies, only the platform admin can approve after thr
   assert.equal((await call('POST', `/api/admin/applications/${id2}/reject`, { token: admin, body: { note: 'Licence number not found.' } })).status, 200);
   assert.equal((await call('POST', '/api/join/status', { body: { ref: ap2.body.ref, email: 'x@other-hospital.example' } })).body.decision_note, 'Licence number not found.');
 });
+
+// ============================================================ version 4: orders, results, images, scope, resets (brief §8)
+const AHMED = 'ahmed.samir@patient.example';
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.from('demo-image-bytes-for-tests')]);
+async function upload(path, token, bytes, type = 'image/png') {
+  const res = await fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': type }, body: bytes });
+  const text = await res.text();
+  let json; try { json = JSON.parse(text); } catch { json = null; }
+  return { status: res.status, body: json, text };
+}
+async function getBytes(path, token) {
+  const res = await fetch(base + path, { headers: { authorization: `Bearer ${token}` } });
+  return { status: res.status, headers: res.headers, bytes: Buffer.from(await res.arrayBuffer()) };
+}
+const uidOf = async (email) => (await db.get('SELECT user_id FROM user_account WHERE email = @e', { e: email })).user_id;
+async function regrantShams(ahmed, samar) {
+  await db.run('DELETE FROM code_attempt'); // an earlier test deliberately locked Shams out of entering codes
+  const code = (await call('POST', '/api/me/codes', { token: ahmed })).body.code;
+  const r = await call('POST', '/api/clinic/access-requests', { token: samar, body: { code } });
+  assert.equal(r.status, 201, r.text);
+  assert.equal((await call('POST', `/api/me/requests/${r.body.request_id}`, { token: ahmed, body: { approve: true } })).body.result, 'approved');
+}
+let ORDER, MEDIA, NOTE_VISIT;
+
+test('§8.1–8.3: a shared clinic sees orders, results and images but not the clinical note; revoking removes the bytes too', async () => {
+  const mona = await login(MONA), hesham = await login(HESHAM), samar = await login(SAMAR), ahmed = await login(AHMED);
+  const v = await call('POST', '/api/clinic/patients/1/visits', { token: mona, body: {
+    complaint: 'Tired', diagnosis: 'SENTINEL-DX anaemia query', private_note: SENTINEL, shareable_summary: 'Blood test ordered.',
+    orders: [{ type_code: 'lab', name: 'HbA1c' }, { type_code: 'imaging', name: 'Abdominal ultrasound' }], finalise: true } });
+  assert.equal(v.status, 400, 'imaging needs a body part');
+  const ok = await call('POST', '/api/clinic/patients/1/visits', { token: mona, body: {
+    complaint: 'Tired', diagnosis: 'SENTINEL-DX anaemia query', private_note: SENTINEL, shareable_summary: 'Blood test ordered.',
+    orders: [{ type_code: 'lab', name: 'HbA1c' }], vitals: { bp_systolic: 150, bp_diastolic: 95 }, finalise: true } });
+  assert.equal(ok.status, 201, ok.text);
+  NOTE_VISIT = ok.body.visit_id;
+  const visit = (await call('GET', `/api/clinic/visits/${NOTE_VISIT}`, { token: mona })).body;
+  ORDER = visit.orders[0].order_id;
+  assert.equal((await call('PUT', `/api/orders/${ORDER}/result`, { token: mona, body: { value: 'HbA1c 6.1 %', abnormal: true } })).status, 200);
+  assert.equal((await upload(`/api/orders/${ORDER}/media`, mona, Buffer.from('<svg>not an image</svg>'), 'image/png')).status, 415, 'magic bytes, not Content-Type');
+  const up = await upload(`/api/orders/${ORDER}/media`, mona, PNG);
+  assert.equal(up.status, 201, up.text);
+  MEDIA = up.body.attachment_id;
+
+  // 8.1 + 8.2: Shams (shared) sees the order, result and image, never the diagnosis or private note.
+  const shared = await call('GET', '/api/clinic/patients/1', { token: hesham });
+  assert.equal(shared.status, 200, shared.text);
+  const sv = shared.body.visits.find((x) => x.visit_id === NOTE_VISIT);
+  assert.ok(sv, 'the shared visit is listed');
+  assert.equal(sv.orders[0].name, 'HbA1c');
+  assert.equal(sv.orders[0].result_value, 'HbA1c 6.1 %');
+  assert.equal(sv.orders[0].media.length, 1);
+  assert.equal(sv.diagnosis, null);
+  assert.ok(!shared.text.includes(SENTINEL) && !shared.text.includes('SENTINEL-DX'), 'clinical note never reaches the shared clinic');
+  const rec = await call('GET', '/api/clinic/patients/1/record?types=lab', { token: hesham });
+  assert.ok(rec.body.groups.every((g) => g.type_code === 'lab'), 'filter by type');
+  assert.ok(rec.body.groups[0].orders.some((o) => o.order_id === ORDER && o.shared), 'Nile’s lab order appears for Shams');
+  const img = await getBytes(`/api/media/${MEDIA}`, hesham);
+  assert.equal(img.status, 200);
+  assert.ok(img.bytes.equals(PNG));
+  assert.equal(img.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(img.headers.get('cache-control'), /private.*no-store|no-store.*private/);
+  assert.equal((await getBytes(`/api/media/${MEDIA}`, '')).status, 401, 'no token, no image');
+
+  // 8.3: Ahmed revokes Shams: orders, results, image bytes and the profile disappear for Shams.
+  assert.equal((await call('POST', '/api/me/access/2/revoke', { token: ahmed })).body.revoked, 1);
+  assert.equal((await getBytes(`/api/media/${MEDIA}`, hesham)).status, 404);
+  const after = await call('GET', '/api/clinic/patients/1/record', { token: hesham });
+  assert.ok(after.body.groups.every((g) => g.orders.every((o) => o.clinic_id === 2)), 'only Shams’ own orders remain');
+  await db.as(await uidOf(HESHAM), async (t) => {
+    assert.equal((await t.all('SELECT * FROM patient_profile WHERE patient_id = 1')).length, 0, 'a revoked clinic no longer sees allergies and medicines');
+    assert.equal((await t.all('SELECT * FROM order_attachment WHERE order_id = @o', { o: ORDER })).length, 0);
+  });
+  await regrantShams(ahmed, samar);
+  assert.equal((await getBytes(`/api/media/${MEDIA}`, hesham)).status, 200, 'a new code brings everything back');
+});
+
+test('§8.4: the front desk gets 403 or nothing from every order, result and media route', async () => {
+  const nadia = await login(NADIA), samar = await login(SAMAR);
+  for (const tk of [nadia, samar]) {
+    assert.equal((await call('GET', '/api/clinic/patients/1/record', { token: tk })).status, 403);
+    assert.equal((await call('POST', `/api/visits/${NOTE_VISIT}/orders`, { token: tk, body: { type_code: 'lab', name: 'X' } })).status, 403);
+    assert.equal((await call('PATCH', `/api/orders/${ORDER}`, { token: tk, body: { name: 'X' } })).status, 403);
+    assert.equal((await call('DELETE', `/api/orders/${ORDER}`, { token: tk })).status, 403);
+    assert.equal((await call('PUT', `/api/orders/${ORDER}/result`, { token: tk, body: { value: 'x' } })).status, 403);
+    assert.equal((await getBytes(`/api/media/${MEDIA}`, tk)).status, 404);
+    const p = await call('GET', '/api/clinic/patients/1', { token: tk });
+    assert.ok((p.body.visits || []).every((v) => !v.orders || v.orders.length === 0), 'no orders in the visit list');
+    assert.ok(!p.text.includes('HbA1c 6.1'));
+  }
+  for (const email of [NADIA, SAMAR]) {
+    await db.as(await uidOf(email), async (t) => {
+      for (const tbl of ['clinic_order', 'order_result', 'order_attachment', 'visit_vitals', 'referral']) {
+        assert.equal((await t.all(`SELECT * FROM ${tbl}`)).length, 0, `${email} reads no ${tbl}`);
+      }
+    });
+  }
+  // US-7.5: Nile's desk attaches a paper result to a Nile order without reading the visit.
+  const desk = await call('GET', '/api/clinic/desk/orders', { token: nadia });
+  assert.ok(desk.body.some((o) => o.order_id === ORDER));
+  assert.ok(!JSON.stringify(desk.body).includes('SENTINEL'));
+  assert.equal((await upload(`/api/orders/${ORDER}/media`, nadia, PNG)).status, 201);
+  assert.equal((await upload(`/api/orders/${ORDER}/media`, samar, PNG)).status, 404, 'not another clinic’s order');
+});
+
+test('§8.5: attachment source cannot be forged in either direction; the patient can add and remove their own', async () => {
+  const mona = await uidOf(MONA), ahmedId = await uidOf(AHMED);
+  const ins = (src, by) => (t) => t.run(`INSERT INTO order_attachment (order_id, content_type, bytes, byte_size, source, uploaded_by)
+                                        VALUES (@o, 'image/png', @b, @n, @s, @u)`, { o: ORDER, b: PNG, n: PNG.length, s: src, u: by });
+  await assert.rejects(db.as(mona, ins('patient', mona)), 'a doctor cannot label an upload as the patient’s');
+  await assert.rejects(db.as(ahmedId, ins('clinic', ahmedId)), 'a patient cannot label an upload as the clinic’s');
+  const ahmed = await login(AHMED);
+  const up = await upload(`/api/orders/${ORDER}/media`, ahmed, PNG);
+  assert.equal(up.status, 201, up.text);
+  assert.equal((await db.get('SELECT source FROM order_attachment WHERE attachment_id = @a', { a: up.body.attachment_id })).source, 'patient');
+  assert.equal((await call('DELETE', `/api/media/${up.body.attachment_id}`, { token: ahmed })).status, 200);
+  assert.equal((await call('DELETE', `/api/media/${MEDIA}`, { token: await login(FATMA) })).status, 404, 'not someone else’s');
+});
+
+test('§8.6: scope "visits" only hides prescriptions, orders, results and profile; no scope rows shares everything', async () => {
+  const ahmed = await login(AHMED), hesham = await login(HESHAM);
+  const shams = (await call('GET', '/api/me/access', { token: ahmed })).body.clinics.find((c) => c.clinic_id === 2);
+  assert.deepEqual(shams.scope, [], 'no rows = the whole record');
+  assert.equal((await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['orders'] } })).body.code, 'visits_required');
+  assert.equal((await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['visits'] } })).status, 200);
+  const p = await call('GET', '/api/clinic/patients/1', { token: hesham });
+  const nile = p.body.visits.filter((v) => v.clinic_id === 1);
+  assert.ok(nile.length > 0, 'visit summaries still shared');
+  assert.ok(nile.every((v) => v.prescriptions.length === 0 && v.orders.length === 0), 'no prescriptions or orders');
+  assert.equal((await getBytes(`/api/media/${MEDIA}`, hesham)).status, 404);
+  await db.as(await uidOf(HESHAM), async (t) => assert.equal((await t.all('SELECT * FROM patient_profile WHERE patient_id = 1')).length, 0));
+  const all = await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } });
+  assert.equal(all.body.full, true);
+  assert.equal((await db.get('SELECT count(*)::int AS n FROM grant_scope WHERE grant_id = @g', { g: shams.grant_id })).n, 0);
+  assert.equal((await getBytes(`/api/media/${MEDIA}`, hesham)).status, 200);
+});
+
+test('§8.7: a reset link works once, expires, and signs out every session; staff and admin accounts behave', async () => {
+  const old = await login(AHMED);
+  const f = await call('POST', '/api/auth/forgot', { body: { email: AHMED } });
+  assert.equal(f.status, 200);
+  const token = f.body.demo_link.split('#token=')[1];
+  assert.ok(token.length > 30);
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token, password: 'short' } })).body.code, 'weak_password');
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token, password: 'Fresh#Pass2026' } })).status, 200);
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token, password: 'Again#Pass2026' } })).body.code, 'bad_token', 'single use');
+  assert.equal((await call('GET', '/api/auth/me', { token: old })).status, 401, 'old sessions end');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: AHMED, password: 'Fresh#Pass2026' } })).status, 200);
+  const f2 = await call('POST', '/api/auth/forgot', { body: { email: AHMED } });
+  const t2 = f2.body.demo_link.split('#token=')[1];
+  await db.run(`UPDATE password_reset SET expires_at = now() - interval '1 minute' WHERE used_at IS NULL`);
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token: t2, password: 'Expired#2026x' } })).body.code, 'bad_token', 'expired');
+  const f3 = await call('POST', '/api/auth/forgot', { body: { email: AHMED } });
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token: f3.body.demo_link.split('#token=')[1], password: PASSWORD } })).status, 200);
+  const none = await call('POST', '/api/auth/forgot', { body: { email: 'nobody@nowhere.example' } });
+  assert.equal(none.status, 200);
+  assert.equal(none.body.demo_link, undefined, 'the same answer for unknown emails');
+  assert.equal((await call('POST', '/api/auth/forgot', { body: { email: 'examiner@maak.example' } })).body.demo_link, undefined, 'no self-service reset for examiner/admin');
+  await assert.rejects(db.as(await uidOf(AHMED), (t) => t.all('SELECT * FROM password_reset')), 'no one reads reset tokens through the app role');
+});
+
+test('fees, receipts, drug warnings, notifications, staff, blocks and the audit trail', async () => {
+  const mona = await login(MONA), nadia = await login(NADIA), ahmed = await login(AHMED), hesham = await login(HESHAM);
+  // A charge was created when the visit was finalised; the desk marks it paid and issues one receipt.
+  const ch = (await call('GET', '/api/clinic/charges', { token: nadia })).body.find((c) => c.visit_id === NOTE_VISIT);
+  assert.ok(ch, 'charge created at finalise');
+  assert.equal((await call('POST', `/api/visits/${NOTE_VISIT}/receipt`, { token: nadia })).body.code, 'unpaid');
+  assert.equal((await call('PUT', `/api/visits/${NOTE_VISIT}/charge`, { token: nadia, body: { paid: true } })).body.paid, true);
+  const r1 = await call('POST', `/api/visits/${NOTE_VISIT}/receipt`, { token: nadia });
+  assert.match(r1.body.number, /^R1-\d{4}-\d{4}$/);
+  assert.equal((await call('POST', `/api/visits/${NOTE_VISIT}/receipt`, { token: nadia })).body.number, r1.body.number, 'one receipt per visit');
+  assert.equal((await call('GET', `/api/receipts/${r1.body.receipt_id}`, { token: ahmed })).status, 200, 'the patient sees their receipt');
+  assert.equal((await call('GET', `/api/receipts/${r1.body.receipt_id}`, { token: hesham })).status, 404, 'another clinic never sees fees');
+  assert.ok((await call('GET', '/api/clinic/charges', { token: hesham })).body.every((c) => c.clinic_id === 2));
+  assert.equal((await call('GET', '/api/clinic/reports/takings', { token: mona })).status, 200);
+  assert.equal((await call('GET', '/api/clinic/reports/takings', { token: nadia })).status, 403);
+  assert.ok((await call('GET', '/api/clinic/dashboard', { token: mona })).body.appointments);
+
+  // US-3.5: an allergy match blocks until the doctor gives a reason.
+  const reg = await call('POST', '/api/clinic/patients', { token: nadia, body: { name: 'Drug Check', phone: '0100 000 9999', profile: { allergies: 'Penicillin' } } });
+  const pid = reg.body.patient.patient_id;
+  const rx = [{ drug: 'Penicillin V 500 mg', dose: '1 tab', frequency: 'qid' }];
+  const warn = await call('POST', `/api/clinic/patients/${pid}/visits`, { token: mona, body: { diagnosis: 'Tonsillitis', prescriptions: rx } });
+  assert.equal(warn.status, 409);
+  assert.equal(warn.body.code, 'drug_warning');
+  assert.equal(warn.body.warnings[0].kind, 'allergy');
+  rx[0].safety_override = 'Allergy history disputed; tested negative';
+  assert.equal((await call('POST', `/api/clinic/patients/${pid}/visits`, { token: mona, body: { diagnosis: 'Tonsillitis', prescriptions: rx } })).status, 201);
+
+  // US-4.4: a result filed on a final visit notifies the patient.
+  const before = (await call('GET', '/api/me/notifications', { token: ahmed })).body.unread;
+  await call('PUT', `/api/orders/${ORDER}/result`, { token: mona, body: { value: 'HbA1c 6.0 %' } });
+  const n = (await call('GET', '/api/me/notifications', { token: ahmed })).body;
+  assert.equal(n.unread, before + 1);
+  await call('POST', '/api/me/notifications/read-all', { token: ahmed });
+  assert.equal((await call('GET', '/api/me/notifications', { token: ahmed })).body.unread, 0);
+
+  // US-7.4: the owner adds staff; the front desk cannot.
+  assert.equal((await call('POST', '/api/clinic/staff', { token: nadia, body: { role: 'assistant', name: 'X Y', email: 'x@nile.example' } })).status, 403);
+  const add = await call('POST', '/api/clinic/staff', { token: mona, body: { role: 'assistant', name: 'New Desk', email: 'new.desk@nile-clinic.example' } });
+  assert.equal(add.status, 201, add.text);
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: 'new.desk@nile-clinic.example', password: add.body.login.password } })).status, 200);
+  assert.equal((await call('POST', '/api/clinic/staff', { token: hesham, body: { role: 'doctor', name: 'No Syn', email: 'nosyn@shams.example' } })).body.code, 'missing_syndicate');
+
+  // US-1.5 and US-1.4: blocked time refuses bookings; moving an appointment keeps its history.
+  const day = addDays(ymd(), 20); // beyond the seeded bookings
+  const blk = await call('POST', '/api/clinic/blocks', { token: nadia, body: { doctor_id: 1, starts_at: `${day} 09:00`, ends_at: `${day} 12:00`, reason: 'Conference' } });
+  assert.equal(blk.status, 201, blk.text);
+  assert.equal((await call('POST', '/api/clinic/appointments', { token: nadia, body: { patient_id: 1, doctor_id: 1, starts_at: `${day} 10:00`, duration_min: 15 } })).body.code, 'blocked');
+  const appt = await call('POST', '/api/clinic/appointments', { token: nadia, body: { patient_id: 1, doctor_id: 1, starts_at: `${day} 13:00`, duration_min: 15 } });
+  const aid = appt.body.appointment.appointment_id;
+  await call('PATCH', `/api/clinic/appointments/${aid}`, { token: nadia, body: { starts_at: `${day} 14:00`, change_reason: 'Patient asked' } });
+  const hist = (await call('GET', `/api/clinic/appointments/${aid}/changes`, { token: nadia })).body;
+  assert.equal(hist[0].from_starts_at, `${day} 13:00`);
+  assert.equal(hist[0].reason, 'Patient asked');
+
+  // US-7.6: edits are audited, the trail is append-only and only the admin reads it.
+  assert.ok((await db.get(`SELECT count(*)::int AS n FROM audit_event WHERE table_name = 'order_result'`)).n >= 2);
+  await assert.rejects(db.run('DELETE FROM audit_event'), 'append-only');
+  assert.equal((await call('GET', '/api/admin/audit', { token: mona })).status, 403);
+  await assert.rejects(db.as(await uidOf(MONA), (t) => t.all('SELECT * FROM audit_event')));
+});

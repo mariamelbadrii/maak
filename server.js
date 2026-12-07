@@ -87,12 +87,22 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       // A handler may RETURN an HttpError: the transaction commits (e.g. a failed code attempt is
       // recorded for rate limiting) and the error is sent after.
       if (out instanceof HttpError) throw out;
+      if (out && out.__binary) {
+        // Images: the verified type only, never sniffed by the browser, never cached.
+        res.set({ 'Content-Type': out.__binary.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+          'Content-Disposition': 'inline', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+        return res.send(out.__binary.bytes);
+      }
       if (out && out.__status) res.status(out.__status).json(out.body);
       else res.json(out === undefined ? { ok: true } : out);
     });
   }
   const created = (body) => ({ __status: 201, body });
   const STAFF_ROLES = ['assistant', 'doctor'];
+
+  // Image uploads only: raw bytes up to 3 MB on this one path, so the global JSON limit stays tight
+  // and nothing is base64-inflated.
+  app.use('/api/orders/:id/media', express.raw({ type: ['image/jpeg', 'image/png'], limit: '3mb' }));
 
   app.use('/api', async (req, res, next) => {
     const h = req.get('authorization') || '';
@@ -122,6 +132,12 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       WHERE a.doctor_id = @d AND substr(a.starts_at, 1, 10) = @day AND a.status IN ('booked', 'checked_in')
         AND a.appointment_id <> @x`, { d: doctor.doctor_id, day: startsAt.slice(0, 10), x: exceptId || 0 });
     const hit = rows.find((a) => { const s2 = toMin(a.starts_at); return s1 < s2 + a.duration_min && s2 < e1; });
+    const block = await t.get(`SELECT starts_at, ends_at, reason FROM doctor_block WHERE doctor_id = @d AND starts_at < @e AND ends_at > @s`,
+      { d: doctor.doctor_id, s: startsAt, e: `${startsAt.slice(0, 11)}${String(Math.floor(e1 / 60)).padStart(2, '0')}:${String(e1 % 60).padStart(2, '0')}` });
+    if (block) {
+      throw new HttpError(409, `${doctor.name} is not available then (blocked ${block.starts_at.slice(5)} – ${block.ends_at.slice(5)}${block.reason ? `: ${block.reason}` : ''})`,
+        { code: 'blocked', ar: `${doctor.name_ar || doctor.name} غير متاح في هذا الوقت (وقت محجوب)` });
+    }
     if (hit) {
       throw new HttpError(409, `That time is taken: ${doctor.name} has ${hit.name || 'a patient'} at ${hit.starts_at.slice(11)}`,
         { code: 'taken', ar: `هذا الموعد محجوز: لدى ${doctor.name_ar || doctor.name} مريض في ${hit.starts_at.slice(11)}` });
@@ -172,9 +188,28 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       LEFT JOIN visit_private_note pn ON pn.visit_id = v.visit_id
       WHERE ${where} ORDER BY v.visit_date DESC, v.visit_id DESC`, params);
     if (!visits.length) return visits;
-    const rx = await t.all(`SELECT * FROM prescription WHERE visit_id = ANY(@ids::int[]) ORDER BY prescription_id`,
-      { ids: `{${visits.map((v) => v.visit_id).join(',')}}` });
-    for (const v of visits) v.prescriptions = rx.filter((r) => r.visit_id === v.visit_id);
+    const ids = { ids: `{${visits.map((v) => v.visit_id).join(',')}}` };
+    const rx = await t.all(`SELECT * FROM prescription WHERE visit_id = ANY(@ids::int[]) ORDER BY prescription_id`, ids);
+    // Orders, results and images: each table's own RLS decides (a scoped share may show orders but not results).
+    const orders = await t.all(`
+      SELECT o.*, ot.label AS type_label, ot.label_ar AS type_label_ar, ot.sort AS type_sort,
+             r.value AS result_value, r.report AS result_report, r.abnormal AS result_abnormal, r.recorded_on AS result_on,
+             (r.order_id IS NOT NULL) AS has_result
+      FROM clinic_order o JOIN order_type ot ON ot.code = o.type_code LEFT JOIN order_result r ON r.order_id = o.order_id
+      WHERE o.visit_id = ANY(@ids::int[]) ORDER BY ot.sort, o.order_id`, ids);
+    const media = orders.length ? await t.all(`
+      SELECT attachment_id, order_id, content_type, byte_size, caption, source, ${tsLocal('uploaded_at')} AS uploaded_at
+      FROM order_attachment WHERE order_id = ANY(@o::int[]) ORDER BY attachment_id`, { o: `{${orders.map((o) => o.order_id).join(',')}}` }) : [];
+    for (const o of orders) o.media = media.filter((m) => m.order_id === o.order_id);
+    const vitals = await t.all('SELECT * FROM visit_vitals WHERE visit_id = ANY(@ids::int[])', ids);
+    const refs = await t.all(`SELECT r.*, s.label AS specialty, s.label_ar AS specialty_ar FROM referral r JOIN specialty s ON s.specialty_id = r.to_specialty_id
+                              WHERE r.visit_id = ANY(@ids::int[]) ORDER BY r.referral_id`, ids);
+    for (const v of visits) {
+      v.prescriptions = rx.filter((r) => r.visit_id === v.visit_id);
+      v.orders = orders.filter((o) => o.visit_id === v.visit_id);
+      v.vitals = vitals.find((x) => x.visit_id === v.visit_id) || null;
+      v.referrals = refs.filter((r) => r.visit_id === v.visit_id);
+    }
     return visits;
   }
 
@@ -271,7 +306,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       syndicate_reg_no: need(b, 'syndicate_reg_no', 'Medical Syndicate registration number', 'رقم القيد بنقابة الأطباء', 60),
       director_name: need(b, 'director_name', 'medical director', 'المدير الطبي'), director_name_ar: opt(b.director_name_ar, 200),
       director_syndicate_no: need(b, 'director_syndicate_no', 'medical director\'s syndicate number', 'رقم عضوية المدير الطبي بالنقابة', 60),
-      director_specialty: opt(b.director_specialty, 100),
+      director_specialty: opt(b.director_specialty, 100), specialty_id: id(b.specialty_id) || null,
       contact_is_director: b.contact_is_director === true || b.contact_is_director === 'yes',
       contact_email: emailOf(b.contact_email), contact_phone: need(b, 'contact_phone', 'contact phone', 'هاتف المسؤول', 40),
     };
@@ -285,6 +320,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       if ((await t.get(`SELECT count(*)::int AS n FROM clinic_application WHERE status = 'pending'`)).n >= 100) {
         throw new HttpError(503, 'Too many applications are waiting. Please try again later.', { code: 'queue_full', ar: 'يوجد عدد كبير من الطلبات قيد المراجعة. حاول لاحقًا.' });
       }
+      if (app.specialty_id && !(await t.get('SELECT 1 FROM specialty WHERE specialty_id = @s', { s: app.specialty_id }))) app.specialty_id = null;
       const ref = newRef();
       const cols = Object.keys(app);
       await t.run(`INSERT INTO clinic_application (ref, ${cols.join(', ')}) VALUES (@ref, ${cols.map((c) => `@${c}`).join(', ')})`, { ref, ...app });
@@ -314,15 +350,16 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       throw bad('Tick all three checks before approving', 'ضع علامة على عمليات التحقق الثلاث قبل الموافقة', 'checks');
     }
     if (await emailTaken(t, a.contact_email)) throw new HttpError(409, 'The contact email already has an account', { code: 'email_taken', ar: 'بريد المسؤول له حساب بالفعل' });
-    const clinic = await t.get(`INSERT INTO clinic (name, name_ar, area, phone, facility_type, moh_licence_no)
-                                VALUES (@n, @na, @area, @p, @ty, @lic) RETURNING clinic_id, name`,
-    { n: a.facility_name, na: a.facility_name_ar, area: `${a.address}, ${a.city}`, p: a.phone, ty: a.facility_type, lic: a.moh_licence_no });
-    const doc = await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, syndicate_no) VALUES (@c, @n, @na, @s, @sy) RETURNING doctor_id`,
-      { c: clinic.clinic_id, n: a.director_name, na: a.director_name_ar, s: a.director_specialty, sy: a.director_syndicate_no });
+    const clinic = await t.get(`INSERT INTO clinic (name, name_ar, area, phone, facility_type, moh_licence_no, specialty_id)
+                                VALUES (@n, @na, @area, @p, @ty, @lic, @sp) RETURNING clinic_id, name`,
+    { n: a.facility_name, na: a.facility_name_ar, area: `${a.address}, ${a.city}`, p: a.phone, ty: a.facility_type, lic: a.moh_licence_no, sp: a.specialty_id });
+    const doc = await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, specialty_id, syndicate_no) VALUES (@c, @n, @na, @s, @sp, @sy) RETURNING doctor_id`,
+      { c: clinic.clinic_id, n: a.director_name, na: a.director_name_ar, s: a.director_specialty, sp: a.specialty_id, sy: a.director_syndicate_no });
     const password = auth.newPassword();
     const role = a.contact_is_director ? 'doctor' : 'assistant';
-    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id)
-                 VALUES (@e, @h, @r, @n, @c, @d)`,
+    // US-7.4: whoever applied owns the clinic's account and can add their own colleagues.
+    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id, clinic_owner)
+                 VALUES (@e, @h, @r, @n, @c, @d, true)`,
     { e: a.contact_email, h: auth.hashPassword(password), r: role, n: a.contact_name, c: clinic.clinic_id, d: role === 'doctor' ? doc.doctor_id : null });
     await t.run(`UPDATE clinic_application SET status = 'approved', checked_licence = true, checked_syndicate = true, checked_director = true,
                  decided_at = now(), decided_by = @by, decision_note = @note, clinic_id = @c WHERE application_id = @id`,
@@ -360,8 +397,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     let doctorId = null;
     if (role === 'doctor') {
       const syn = need(b, 'syndicate_no', 'Medical Syndicate number', 'رقم عضوية النقابة', 60);
-      doctorId = (await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, syndicate_no) VALUES (@c, @n, @na, @s, @sy) RETURNING doctor_id`,
-        { c: c.clinic_id, n: name, na: opt(b.name_ar, 200), s: opt(b.specialty, 100), sy: syn })).doctor_id;
+      doctorId = (await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, specialty_id, syndicate_no) VALUES (@c, @n, @na, @s, @sp, @sy) RETURNING doctor_id`,
+        { c: c.clinic_id, n: name, na: opt(b.name_ar, 200), s: opt(b.specialty, 100), sp: id(b.specialty_id) || null, sy: syn })).doctor_id;
     }
     const password = auth.newPassword();
     await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id) VALUES (@e, @h, @r, @n, @c, @d)`,
@@ -425,6 +462,11 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (!(next.duration_min >= 5 && next.duration_min <= 240)) throw bad('Duration must be between 5 and 240 minutes', 'المدة بين 5 و240 دقيقة');
     const doc = await doctorOf(t, req.user.clinic_id, next.doctor_id);
     if (!a.is_walk_in) await assertFree(t, doc, next.starts_at, next.duration_min, a.appointment_id);
+    if (next.starts_at !== a.starts_at || next.doctor_id !== a.doctor_id) { // US-1.4: keep the history of moves
+      await t.run(`INSERT INTO appointment_change (appointment_id, from_starts_at, to_starts_at, from_doctor_id, to_doctor_id, reason, changed_by)
+                   VALUES (@a, @fs, @ts, @fd, @td, @r, @u)`,
+      { a: a.appointment_id, fs: a.starts_at, ts: next.starts_at, fd: a.doctor_id, td: next.doctor_id, r: opt(b.change_reason, 200), u: req.user.user_id });
+    }
     return t.get(`UPDATE appointment SET starts_at = @starts_at, doctor_id = @doctor_id, duration_min = @duration_min, reason = @reason
                   WHERE appointment_id = @id RETURNING *`, { ...next, id: a.appointment_id });
   });
@@ -563,11 +605,30 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     }
     const rx = (Array.isArray(b.prescriptions) ? b.prescriptions : []).map((r) => ({
       drug: str(r.drug, 120), dose: opt(r.dose, 60), route: opt(r.route, 40), frequency: opt(r.frequency, 80),
-      duration: opt(r.duration, 60), instructions: opt(r.instructions, 300),
+      duration: opt(r.duration, 60), instructions: opt(r.instructions, 300), safety_override: opt(r.safety_override, 300),
     })).filter((r) => r.drug || r.dose || r.frequency || r.duration || r.instructions);
+    // Orders (tests, imaging, ECG, echo, operations) are sent with the visit like prescriptions;
+    // results and images are filed against each saved order separately.
+    const orders = (Array.isArray(b.orders) ? b.orders : []).map((o) => ({
+      order_id: id(o.order_id) || null, type_code: str(o.type_code, 20), name: str(o.name, 160), body_site: opt(o.body_site, 80),
+      urgent: o.urgent === true, instructions: opt(o.instructions, 300), performed_on: opt(o.performed_on, 10),
+    })).filter((o) => o.name || o.order_id);
+    if (orders.length > 30) throw bad('Up to 30 orders per visit', 'حتى 30 طلبًا لكل زيارة');
+    for (const o of orders) {
+      if (!o.name) throw bad('Each order needs a name', 'كل طلب يحتاج اسمًا');
+      if (o.performed_on && (!isDate(o.performed_on) || o.performed_on > ymd())) throw bad('The operation date is not valid', 'تاريخ العملية غير صحيح');
+    }
+    const num = (x, lo, hi) => { if (x === undefined || x === null || x === '') return null; const n = Number(x); if (!Number.isFinite(n) || n < lo || n > hi) throw bad('A vital sign is out of range', 'إحدى العلامات الحيوية خارج المدى'); return n; };
+    const vb = b.vitals || {};
+    const vitals = { height_cm: num(vb.height_cm, 30, 250), weight_kg: num(vb.weight_kg, 1, 400), bp_systolic: num(vb.bp_systolic, 50, 300),
+      bp_diastolic: num(vb.bp_diastolic, 20, 200), pulse: num(vb.pulse, 20, 250), temp_c: num(vb.temp_c, 30, 45) };
+    const hasVitals = Object.values(vitals).some((x) => x !== null);
+    const referral = b.referral && id(b.referral.to_specialty_id)
+      ? { to_specialty_id: id(b.referral.to_specialty_id), reason: str(b.referral.reason, 1000) } : null;
+    if (referral && referral.reason.length < 5) throw bad('Write the reason for the referral', 'اكتب سبب التحويل');
     for (const r of rx) if (!r.drug) throw bad('Each prescription line needs a medicine name', 'كل سطر في الوصفة يحتاج اسم الدواء');
     if (rx.length > 20) throw bad('Up to 20 medicines per visit', 'حتى 20 دواء لكل زيارة');
-    if (![v.complaint, v.examination, v.diagnosis, v.treatment_plan, v.private_note, v.shareable_summary].some(Boolean) && !rx.length) {
+    if (![v.complaint, v.examination, v.diagnosis, v.treatment_plan, v.private_note, v.shareable_summary].some(Boolean) && !rx.length && !orders.length) {
       throw bad('The consultation is empty', 'الاستشارة فارغة');
     }
     const finalise = b.finalise === true;
@@ -575,7 +636,42 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       throw bad('To finalise, write a diagnosis and a shareable summary', 'لإنهاء الاستشارة اكتب التشخيص والملخص القابل للمشاركة');
     }
     for (const r of rx) if (finalise && !r.dose) throw bad(`Write the dose for ${r.drug} before finalising`, `اكتب جرعة ${r.drug} قبل الإنهاء`);
-    return { v, rx, finalise };
+    const chargeKind = ['first', 'follow_up'].includes(b.charge_kind) ? b.charge_kind : null;
+    return { v, rx, finalise, orders, vitals: hasVitals ? vitals : null, referral, chargeKind };
+  }
+
+  // US-3.5, US-3.6: a string match on free text, not a drug-interaction database. It compares each
+  // medicine's name with the allergies in the profile and with medicines prescribed in the last 90 days
+  // on any visit this doctor may see (own clinic, or shared by the patient). A flagged line needs the
+  // doctor's reason, which is stored with the prescription.
+  const STOP = new Set(['known', 'drug', 'drugs', 'allergy', 'allergies', 'none', 'rash', 'contact', 'dermatitis', 'reaction', 'severe', 'mild']);
+  const words = (s) => String(s || '').toLowerCase().split(/[^a-z\u0600-\u06ff]+/).filter((w) => w.length >= 4 && !STOP.has(w));
+  const drugKey = (s) => words(s)[0] || '';
+  async function drugWarnings(t, patientId, rx, visitId) {
+    const prof = await t.get('SELECT allergies FROM patient_profile WHERE patient_id = @p', { p: patientId });
+    const allergyWords = words(prof && prof.allergies);
+    const recent = await t.all(`
+      SELECT p.drug, v.visit_date, c.name AS clinic_name FROM prescription p JOIN visit v ON v.visit_id = p.visit_id JOIN clinic c ON c.clinic_id = v.clinic_id
+      WHERE v.patient_id = @p AND v.status = 'final' AND v.visit_id <> @v AND v.visit_date >= @since`,
+    { p: patientId, v: visitId || 0, since: addDays(ymd(), -90) });
+    const out = [];
+    rx.forEach((r, i) => {
+      const k = drugKey(r.drug);
+      if (!k) return;
+      const hit = allergyWords.find((a) => a.includes(k) || k.includes(a) || (a.length >= 5 && k.length >= 5 && a.slice(0, 5) === k.slice(0, 5)));
+      if (hit) out.push({ index: i, drug: r.drug, kind: 'allergy', detail: prof.allergies });
+      const dup = recent.find((x) => drugKey(x.drug) === k);
+      if (dup) out.push({ index: i, drug: r.drug, kind: 'duplicate', detail: `${dup.drug} — ${dup.clinic_name}, ${dup.visit_date}` });
+      if (rx.some((o, j) => j < i && drugKey(o.drug) === k)) out.push({ index: i, drug: r.drug, kind: 'duplicate', detail: 'Listed twice on this prescription' });
+    });
+    return out;
+  }
+  async function assertDrugSafety(t, patientId, rx, visitId) {
+    const w = (await drugWarnings(t, patientId, rx, visitId)).filter((x) => !rx[x.index].safety_override);
+    if (w.length) {
+      throw new HttpError(409, `Check before prescribing: ${w.map((x) => `${x.drug} (${x.kind === 'allergy' ? 'allergy' : 'already prescribed'})`).join(', ')}. Give a reason to continue.`,
+        { code: 'drug_warning', warnings: w, ar: `تحقق قبل الوصف: ${w.map((x) => `${x.drug} (${x.kind === 'allergy' ? 'حساسية' : 'موصوف بالفعل'})`).join('، ')}. اكتب السبب للمتابعة.` });
+    }
   }
   async function writeVisitChildren(t, visitId, v, rx) {
     await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @complaint, @examination, @diagnosis, @treatment_plan)
@@ -588,13 +684,54 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     }
     await t.run('DELETE FROM prescription WHERE visit_id = @id', { id: visitId });
     for (const r of rx) {
-      await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions)
-                   VALUES (@id, @drug, @dose, @route, @frequency, @duration, @instructions)`, { id: visitId, ...r });
+      await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions, safety_override)
+                   VALUES (@id, @drug, @dose, @route, @frequency, @duration, @instructions, @safety_override)`, { id: visitId, ...r });
     }
   }
-  async function finaliseVisit(t, req, visitId, v, appointmentId, patientId) {
+  async function writeVisitExtras(t, visitId, { orders, vitals, referral }) {
+    // Orders: keep the ones still listed (their results and images stay attached), add new, remove the rest.
+    const types = Object.fromEntries((await t.all('SELECT code, needs_site FROM order_type')).map((x) => [x.code, x]));
+    const existing = (await t.all('SELECT order_id FROM clinic_order WHERE visit_id = @v', { v: visitId })).map((x) => x.order_id);
+    const keep = [];
+    for (const o of orders) {
+      const ty = types[o.type_code];
+      if (!ty) throw bad('Choose the type of order', 'اختر نوع الطلب');
+      if (ty.needs_site && !o.body_site) throw bad(`Write the body part for ${o.name}`, `اكتب الجزء المطلوب تصويره في ${o.name}`);
+      const performed = o.type_code === 'operation' ? o.performed_on : null;
+      if (o.order_id && existing.includes(o.order_id)) {
+        keep.push(o.order_id);
+        await t.run(`UPDATE clinic_order SET type_code = @type_code, name = @name, body_site = @body_site, urgent = @urgent,
+                     instructions = @instructions, performed_on = @performed WHERE order_id = @order_id AND visit_id = @v`, { ...o, performed, v: visitId });
+      } else {
+        await t.run(`INSERT INTO clinic_order (visit_id, type_code, name, body_site, urgent, instructions, ordered_on, performed_on)
+                     VALUES (@v, @type_code, @name, @body_site, @urgent, @instructions, @on, @performed)`, { ...o, performed, v: visitId, on: ymd() });
+      }
+    }
+    const gone = existing.filter((x) => !keep.includes(x));
+    if (gone.length) await t.run('DELETE FROM clinic_order WHERE order_id = ANY(@g::int[])', { g: `{${gone.join(',')}}` });
+    if (vitals) {
+      await t.run(`INSERT INTO visit_vitals (visit_id, height_cm, weight_kg, bp_systolic, bp_diastolic, pulse, temp_c, recorded_on)
+                   VALUES (@v, @height_cm, @weight_kg, @bp_systolic, @bp_diastolic, @pulse, @temp_c, @on)
+                   ON CONFLICT (visit_id) DO UPDATE SET height_cm = EXCLUDED.height_cm, weight_kg = EXCLUDED.weight_kg, bp_systolic = EXCLUDED.bp_systolic,
+                     bp_diastolic = EXCLUDED.bp_diastolic, pulse = EXCLUDED.pulse, temp_c = EXCLUDED.temp_c`, { v: visitId, ...vitals, on: ymd() });
+    }
+    await t.run('DELETE FROM referral WHERE visit_id = @v', { v: visitId });
+    if (referral) await t.run('INSERT INTO referral (visit_id, to_specialty_id, reason) VALUES (@v, @s, @r)', { v: visitId, s: referral.to_specialty_id, r: referral.reason });
+  }
+  async function finaliseVisit(t, req, visitId, v, appointmentId, patientId, chargeKind) {
     const now = stamp();
     await t.run(`UPDATE visit SET status = 'final', finalised_at = @now, updated_at = @now WHERE visit_id = @id`, { id: visitId, now });
+    // US-8.1, US-8.3: the consultation fee, priced from the clinic's list. A visit within 30 days of an
+    // earlier one at this clinic is a follow-up (إعادة) unless the doctor chose otherwise.
+    const fees = await t.get('SELECT fee_first, fee_follow_up FROM clinic WHERE clinic_id = @c', { c: req.user.clinic_id });
+    const prior = await t.get(`SELECT 1 AS x FROM visit WHERE patient_id = @p AND clinic_id = @c AND status = 'final' AND visit_id <> @v
+                               AND visit_date >= @since`, { p: patientId, c: req.user.clinic_id, v: visitId, since: addDays(v.visit_date, -30) });
+    const kind = chargeKind || (prior ? 'follow_up' : 'first');
+    const amount = kind === 'follow_up' ? fees.fee_follow_up : fees.fee_first;
+    if (amount !== null && amount !== undefined) {
+      await t.run(`INSERT INTO visit_charge (visit_id, clinic_id, patient_id, visit_date, kind, amount) VALUES (@v, @c, @p, @d, @k, @a)
+                   ON CONFLICT (visit_id) DO NOTHING`, { v: visitId, c: req.user.clinic_id, p: patientId, d: v.visit_date, k: kind, a: amount });
+    }
     if (v.follow_up_due) {
       await t.run(`INSERT INTO follow_up (visit_id, patient_id, clinic_id, doctor_id, due_date, reason) VALUES (@v, @p, @c, @d, @due, @r)`,
         { v: visitId, p: patientId, c: req.user.clinic_id, d: req.user.doctor_id, due: v.follow_up_due, r: v.follow_up_reason || v.diagnosis });
@@ -608,7 +745,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   route('post', '/api/clinic/patients/:id/visits', ['doctor'],
     'Start a consultation: saved as a draft, or finalised at once with {finalise:true}. Written as the signed-in doctor.', async (req, t) => {
       const p = await patientOr403(t, req.params.id);
-      const { v, rx, finalise } = readVisit(req.body || {});
+      const { v, rx, finalise, chargeKind, ...extras } = readVisit(req.body || {});
+      await assertDrugSafety(t, p.patient_id, rx, null);
       const apptId = id(req.body && req.body.appointment_id) || null;
       const now = stamp();
       const row = await t.get(`
@@ -617,7 +755,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       { p: p.patient_id, c: req.user.clinic_id, d: req.user.doctor_id, a: apptId, date: v.visit_date, summary: v.shareable_summary,
         fu: v.follow_up_due, fur: v.follow_up_reason, now });
       await writeVisitChildren(t, row.visit_id, v, rx);
-      if (finalise) await finaliseVisit(t, req, row.visit_id, v, apptId, p.patient_id);
+      await writeVisitExtras(t, row.visit_id, extras);
+      if (finalise) await finaliseVisit(t, req, row.visit_id, v, apptId, p.patient_id, chargeKind);
       return created({ visit_id: row.visit_id, status: finalise ? 'final' : 'draft' });
     });
 
@@ -632,12 +771,14 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (!cur) throw new HttpError(404, 'Consultation not found', { ar: 'الاستشارة غير موجودة' });
     if (cur.status !== 'draft') throw new HttpError(409, 'A finalised consultation cannot be changed', { code: 'final', ar: 'لا يمكن تعديل استشارة منتهية' });
     if (cur.doctor_id !== req.user.doctor_id) throw new HttpError(403, 'Only the doctor who started this draft can edit it', { code: 'role', ar: 'يعدّل المسودة الطبيب الذي بدأها فقط' });
-    const { v, rx, finalise } = readVisit(req.body || {});
+    const { v, rx, finalise, chargeKind, ...extras } = readVisit(req.body || {});
+    await assertDrugSafety(t, cur.patient_id, rx, cur.visit_id);
     const r = await t.run(`UPDATE visit SET visit_date = @date, shareable_summary = @summary, follow_up_due = @fu, follow_up_reason = @fur, updated_at = @now
                            WHERE visit_id = @id`, { id: cur.visit_id, date: v.visit_date, summary: v.shareable_summary, fu: v.follow_up_due, fur: v.follow_up_reason, now: stamp() });
     if (!r.changes) throw new HttpError(409, 'This consultation can no longer be changed', { code: 'final', ar: 'لم يعد ممكنًا تعديل هذه الاستشارة' });
     await writeVisitChildren(t, cur.visit_id, v, rx);
-    if (finalise) await finaliseVisit(t, req, cur.visit_id, v, cur.appointment_id, cur.patient_id);
+    await writeVisitExtras(t, cur.visit_id, extras);
+    if (finalise) await finaliseVisit(t, req, cur.visit_id, v, cur.appointment_id, cur.patient_id, chargeKind);
     return { visit_id: cur.visit_id, status: finalise ? 'final' : 'draft' };
   });
 
@@ -649,6 +790,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return {
       visit_id: v.visit_id, visit_date: v.visit_date, diagnosis: v.diagnosis, follow_up_due: v.follow_up_due,
       patient: p, clinic: c, doctor: { name: v.doctor_name, name_ar: v.doctor_name_ar, specialty: v.doctor_specialty }, prescriptions: v.prescriptions,
+      orders: v.orders.filter((o) => o.type_code !== 'operation')
+        .map((o) => ({ type_code: o.type_code, type_label: o.type_label, type_label_ar: o.type_label_ar, name: o.name, body_site: o.body_site, urgent: o.urgent, instructions: o.instructions })),
     };
   }
   route('get', '/api/clinic/visits/:id/print', ['doctor'], 'A finalised consultation of my clinic, formatted for a printed prescription.', async (req, t) => {
@@ -771,7 +914,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       FROM access_request r JOIN clinic c ON c.clinic_id = r.clinic_id
       WHERE r.patient_id = @p AND r.status = 'pending' ORDER BY r.requested_at`, p);
     const clinics = await t.all(`
-      SELECT g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, ${tsLocal('g.granted_at')} AS granted_at
+      SELECT g.grant_id, g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, ${tsLocal('g.granted_at')} AS granted_at,
+             coalesce((SELECT array_agg(s.category ORDER BY s.category) FROM grant_scope s WHERE s.grant_id = g.grant_id), '{}') AS scope
       FROM access_grant g JOIN clinic c ON c.clinic_id = g.clinic_id WHERE g.patient_id = @p AND g.revoked_at IS NULL ORDER BY g.granted_at`, p);
     const history = await t.all(`
       SELECT c.name AS clinic_name, c.name_ar AS clinic_name_ar, ${tsLocal('g.granted_at')} AS granted_at, ${tsLocal('g.revoked_at')} AS revoked_at
@@ -820,6 +964,9 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const r = await t.get('SELECT maak_revoke(@c) AS n', { c: id(req.params.clinicId) });
     return { revoked: r.n };
   });
+
+  require('./clinical')({ route, db, HttpError, bad, str, opt, id, isDate, ymd, addDays, created, STAFF_ROLES, auth, patientOr403, tsLocal, demo, assertFree, doctorOf,
+    drugWarnings, staffName: async (t, u) => (u ? (await t.get('SELECT maak_staff_name(@u) AS n', { u })).n : null) });
 
   // ================================================================ API index (the "back end" link)
   app.get(['/api', '/api/'], (req, res) => res.type('html').send(apiIndex(INDEX, publicBase(req))));

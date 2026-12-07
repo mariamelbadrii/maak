@@ -15,13 +15,20 @@
 //   Database explorer        examiner@maak.example (read-only, /db)
 
 const { ymd, addDays, stamp } = require('./time');
+const fs = require('fs');
+const path = require('path');
 const { hashPassword } = require('./auth');
+const { SPECIALTIES, ORDER_TYPES, TEMPLATES } = require('./seed-reference');
+
+// Synthetic images drawn by scripts/make-demo-media.js and committed (Render's disk is wiped on each deploy).
+const media = (f) => fs.readFileSync(path.join(__dirname, 'seed', 'media', f));
 
 const PASSWORD = 'Maak#2026';
 
 const CLINICS = [
-  [1, 'Nile Family Clinic', 'عيادة النيل للأسرة', 'Maadi, Cairo', '02 2358 4410', 'polyclinic', 'DEMO-MOH-0417'],
-  [2, 'Shams Cardiology Centre', 'مركز شمس لأمراض القلب', 'Heliopolis, Cairo', '02 2417 9063', 'centre', 'DEMO-MOH-0932'],
+  // ..., specialty, fee first visit (كشف), fee follow-up (إعادة) in EGP
+  [1, 'Nile Family Clinic', 'عيادة النيل للأسرة', 'Maadi, Cairo', '02 2358 4410', 'polyclinic', 'DEMO-MOH-0417', 'general_practice', 300, 150],
+  [2, 'Shams Cardiology Centre', 'مركز شمس لأمراض القلب', 'Heliopolis, Cairo', '02 2417 9063', 'centre', 'DEMO-MOH-0932', 'cardiology', 500, 250],
 ];
 const DOCTORS = [
   [1, 1, 'Dr. Mona Fathy', 'د. منى فتحي', 'Family Medicine', 'DEMO-SYN-20411'],
@@ -133,16 +140,40 @@ async function seed(db) {
   const now = stamp();
 
   await db.tx(async (t) => {
-    await t.run(`TRUNCATE clinic_application, access_log, access_grant, access_request, code_attempt, access_code, follow_up, prescription,
+    await t.run(`TRUNCATE audit_event, password_reset, notification, grant_scope, appointment_change, doctor_block, receipt,
+                 visit_charge, referral, visit_vitals, template_field, consult_template, order_attachment, order_result, clinic_order,
+                 order_type, specialty, clinic_application, access_log, access_grant, access_request, code_attempt, access_code, follow_up, prescription,
                  visit_private_note, visit_clinical, visit, appointment, user_session, user_account, patient_profile,
                  patient, doctor, clinic RESTART IDENTITY CASCADE`);
 
-    for (const [id, name, ar, area, phone, type, licence] of CLINICS) {
-      await t.run(`INSERT INTO clinic (clinic_id, name, name_ar, area, phone, facility_type, moh_licence_no, joined_at)
-                   VALUES (@id, @name, @ar, @area, @phone, @type, @licence, now() - interval '200 days')`, { id, name, ar, area, phone, type, licence });
+    // Reference lists
+    const spec = {};
+    for (const [code, label, ar] of SPECIALTIES) {
+      spec[code] = (await t.get('INSERT INTO specialty (code, label, label_ar) VALUES (@code, @label, @ar) RETURNING specialty_id', { code, label, ar })).specialty_id;
     }
+    for (const [code, label, ar, site, sort] of ORDER_TYPES) {
+      await t.run('INSERT INTO order_type (code, label, label_ar, needs_site, sort) VALUES (@code, @label, @ar, @site, @sort)', { code, label, ar, site, sort });
+    }
+    for (const tpl of TEMPLATES) {
+      const tid = (await t.get('INSERT INTO consult_template (specialty_id, name, name_ar) VALUES (@s, @n, @a) RETURNING template_id',
+        { s: tpl.specialty ? spec[tpl.specialty] : null, n: tpl.name, a: tpl.name_ar })).template_id;
+      let sort = 0;
+      for (const [target, label, ar, kind, options, optionsAr] of tpl.fields) {
+        await t.run(`INSERT INTO template_field (template_id, target, label, label_ar, kind, options, options_ar, sort)
+                     VALUES (@tid, @target, @label, @ar, @kind, @options, @optionsAr, @sort)`, { tid, target, label, ar, kind, options, optionsAr, sort: sort++ });
+      }
+    }
+
+    for (const [id, name, ar, area, phone, type, licence, sp, f1, f2] of CLINICS) {
+      await t.run(`INSERT INTO clinic (clinic_id, name, name_ar, area, phone, facility_type, moh_licence_no, joined_at, specialty_id, fee_first, fee_follow_up)
+                   VALUES (@id, @name, @ar, @area, @phone, @type, @licence, now() - interval '200 days', @sp, @f1, @f2)`,
+      { id, name, ar, area, phone, type, licence, sp: spec[sp], f1, f2 });
+    }
+    // The old free-text specialty is kept (nothing that reads it breaks) and backfilled into the controlled list.
+    const fromText = (txt) => { const l = String(txt || '').toLowerCase(); if (!l) return null; const hit = SPECIALTIES.find(([, label]) => label.toLowerCase().includes(l) || l.includes(label.toLowerCase().split(' /')[0])); return hit ? spec[hit[0]] : null; };
     for (const [id, clinic, name, ar, specialty, syn] of DOCTORS) {
-      await t.run('INSERT INTO doctor (doctor_id, clinic_id, name, name_ar, specialty, syndicate_no) VALUES (@id, @clinic, @name, @ar, @specialty, @syn)', { id, clinic, name, ar, specialty, syn });
+      await t.run(`INSERT INTO doctor (doctor_id, clinic_id, name, name_ar, specialty, syndicate_no, specialty_id)
+                   VALUES (@id, @clinic, @name, @ar, @specialty, @syn, @sid)`, { id, clinic, name, ar, specialty, syn, sid: fromText(specialty) });
     }
     for (const [id, name, ar, phone, email, dob, sex, home] of PATIENTS) {
       await t.run(`INSERT INTO patient (patient_id, name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
@@ -191,9 +222,11 @@ async function seed(db) {
       }
     }
 
+    // The first doctor of each clinic owns its account: manages staff logins and fees (US-7.4).
+    const OWNERS = ['dr.mona@nile-clinic.example', 'dr.hesham@shams-cardio.example'];
     for (const [email, role, name, clinic, doctor] of STAFF) {
-      await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id)
-                   VALUES (@email, @hash, @role, @name, @clinic, @doctor)`, { email, hash, role, name, clinic, doctor });
+      await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id, clinic_owner)
+                   VALUES (@email, @hash, @role, @name, @clinic, @doctor, @owner)`, { email, hash, role, name, clinic, doctor, owner: OWNERS.includes(email) });
     }
     for (const [id, name, , , email] of PATIENTS) {
       await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, patient_id)
@@ -230,10 +263,93 @@ async function seed(db) {
                    'heba@smile-dental.example', '0111 902 4471', now() - interval '6 days', 'rejected', now() - interval '5 days',
                    'Ma''ak platform admin', 'The Ministry of Health licence number is incomplete. Please apply again with the full number from the licence certificate.')`);
 
+    // ---------------------------------------------------------------- orders, results and images
+    // Ahmed's tests sit on visits at BOTH clinics, so revoking Shams visibly removes Nile's orders from
+    // Shams' view and leaves the ones Shams wrote itself.
+    const uid = async (email) => (await t.get('SELECT user_id FROM user_account WHERE email = @e', { e: email })).user_id;
+    const karim = await uid('dr.karim@nile-clinic.example');
+    const CAPTION = 'Demo data — not a real patient';
+    const orders = [
+      // visit, type, name, site, urgent, instructions, ordered, performed, result [value, report, abnormal, recorded], image
+      [3, 'lab', 'Complete blood count (CBC)', null, false, 'Fasting not needed', d(-20), null,
+        ['Hb 12.6 g/dL (low); WBC 7.3; platelets 254', 'Mild normocytic anaemia. Otherwise normal.', true, d(-18), karim], 'cbc.jpg'],
+      [3, 'lab', 'Thyroid function (TSH)', null, false, null, d(-20), null, ['TSH 1.9 mIU/L', null, false, d(-18), karim], null],
+      [1, 'operation', 'Appendectomy', 'Abdomen', false, null, d(-3200), d(-3200),
+        [null, 'Laparoscopic appendectomy at another hospital, uncomplicated. Reported by the patient; no records.', false, d(-140), karim], null],
+      [4, 'ecg', '12-lead ECG', null, false, null, d(-9), null,
+        ['Sinus rhythm 75/min, PR 160 ms, QRS 90 ms', 'Occasional ventricular ectopics on rhythm strip. No ischaemic changes.', false, d(-9), hesham], 'ecg.jpg'],
+      [4, 'imaging', 'Chest X-ray (PA view)', 'Chest', false, null, d(-9), null,
+        [null, 'Heart size normal (CTR 0.48). Lungs clear. No effusion. Impression: normal chest radiograph.', false, d(-8), hesham], 'cxr-report.jpg'],
+      [4, 'echo', 'Transthoracic echocardiogram', null, false, null, d(-9), null,
+        ['EF 60%', 'Normal left ventricular size and function. No significant valve disease.', false, d(-8), hesham], null],
+      [9, 'lab', 'Lipid profile', null, true, 'Fasting 10 hours', d(-25), null,
+        ['LDL 4.2 mmol/L (high); HDL 1.0; TG 1.9', null, true, d(-24), hesham], null],
+      [9, 'imaging', 'Stress test (treadmill)', 'Chest', false, 'Patient to bring trainers', d(-25), null, null, null],
+      [7, 'lab', 'Throat swab culture', null, false, null, d(-8), null, null, null],
+    ];
+    for (const [v, type, name, site, urgent, instr, ordered, performed, res, img] of orders) {
+      const o = (await t.get(`INSERT INTO clinic_order (visit_id, type_code, name, body_site, urgent, instructions, ordered_on, performed_on)
+                              VALUES (@v, @type, @name, @site, @urgent, @instr, @ordered, @performed) RETURNING order_id`,
+      { v, type, name, site, urgent, instr, ordered, performed })).order_id;
+      if (res) {
+        await t.run(`INSERT INTO order_result (order_id, value, report, abnormal, recorded_on, recorded_by) VALUES (@o, @val, @rep, @ab, @on, @by)`,
+          { o, val: res[0], rep: res[1], ab: res[2], on: res[3], by: res[4] });
+      }
+      if (img) {
+        const bytes = media(img);
+        await t.run(`INSERT INTO order_attachment (order_id, content_type, bytes, byte_size, caption, source, uploaded_at, uploaded_by)
+                     VALUES (@o, 'image/jpeg', @b, @n, @cap, 'clinic', now() - interval '8 days', @by)`, { o, b: bytes, n: bytes.length, cap: CAPTION, by: res[4] });
+      }
+    }
+
+    // Vital signs and a referral
+    for (const [v, h, w, s, dia, pulse, temp, on] of [
+      [1, 176, 89, 158, 96, 78, null, d(-140)], [2, 176, 88, 134, 84, 74, null, d(-95)], [3, 176, 87, 138, 86, 84, 36.8, d(-20)],
+      [4, 176, 87, 132, 82, 72, null, d(-9)], [7, null, 71, 118, 76, 96, 38.4, d(-8)], [9, 170, 92, 142, 88, 80, null, d(-25)]]) {
+      await t.run(`INSERT INTO visit_vitals (visit_id, height_cm, weight_kg, bp_systolic, bp_diastolic, pulse, temp_c, recorded_on)
+                   VALUES (@v, @h, @w, @s, @dia, @pulse, @temp, @on)`, { v, h, w, s, dia, pulse, temp, on });
+    }
+    await t.run(`INSERT INTO referral (visit_id, to_specialty_id, reason, created_at) VALUES (3, @s, @r, now() - interval '20 days')`,
+      { s: spec.cardiology, r: 'Palpitations for one month, worse on exertion. Brother had an MI last year. Please assess for arrhythmia.' });
+
+    // Fees (كشف / إعادة): most paid, two still unpaid; one receipt already issued.
+    for (const v of visits(d)) {
+      const fees = CLINICS.find((c) => c[0] === v.clinic);
+      const followUp = [2, 3, 6].includes(v.id);
+      const paid = ![6, 9].includes(v.id);
+      await t.run(`INSERT INTO visit_charge (visit_id, clinic_id, patient_id, visit_date, kind, amount, paid, paid_at)
+                   VALUES (@v, @c, @p, @date, @kind, @amt, @paid, CASE WHEN @paid THEN (@date || ' 13:00')::timestamp END)`,
+      { v: v.id, c: v.clinic, p: v.patient, date: v.date, kind: followUp ? 'follow_up' : 'first', amt: followUp ? fees[9] : fees[8], paid });
+    }
+    const nadia = await uid('nadia@nile-clinic.example');
+    await t.run(`INSERT INTO receipt (visit_id, clinic_id, patient_id, number, amount, issued_at, issued_by)
+                 VALUES (3, 1, 1, @n, 150, (@date || ' 13:05')::timestamp, @by)`, { n: `R1-${today.slice(0, 4)}-0001`, date: d(-20), by: nadia });
+
+    // Dr. Karim is away tomorrow afternoon; Ahmed's review was moved once.
+    await t.run(`INSERT INTO doctor_block (doctor_id, clinic_id, starts_at, ends_at, reason, created_by)
+                 VALUES (2, 1, @s, @e, 'Conference', @by)`, { s: at(1, '13:00'), e: at(1, '18:00'), by: nadia });
+    const moved = await t.get(`SELECT appointment_id FROM appointment WHERE patient_id = 1 AND clinic_id = 1 AND starts_at = @s`, { s: at(3, '11:00') });
+    await t.run(`INSERT INTO appointment_change (appointment_id, from_starts_at, to_starts_at, from_doctor_id, to_doctor_id, reason, changed_at, changed_by)
+                 VALUES (@a, @from, @to, 2, 2, 'Patient asked for a later day', now() - interval '2 days', @by)`,
+    { a: moved.appointment_id, from: at(1, '16:00'), to: at(3, '11:00'), by: nadia });
+
+    // Notifications were written by the triggers above (results, the access request). Give them
+    // believable times and leave only the newest unread.
+    await t.run(`UPDATE notification SET created_at = now() - interval '12 days 29 minutes', read_at = now() - interval '12 days' WHERE kind = 'access_request'`);
+    await t.run(`UPDATE notification SET created_at = now() - interval '8 days', read_at = now() - interval '7 days' WHERE kind = 'result_ready'`);
+    await t.run(`UPDATE notification SET read_at = NULL, created_at = now() - interval '3 hours'
+                 WHERE notification_id = (SELECT max(notification_id) FROM notification WHERE kind = 'result_ready' AND title LIKE '%Chest%')`);
+    await t.run(`INSERT INTO notification (user_id, kind, title, title_ar, body, body_ar, link, created_at)
+                 SELECT user_id, 'reminder', 'Hypertension review in 3 days', 'متابعة الضغط بعد 3 أيام',
+                        'Nile Family Clinic, ' || @when || '.', 'عيادة النيل للأسرة، ' || @when || '.', '#/home', now() - interval '1 hour'
+                 FROM user_account WHERE patient_id = 1`, { when: at(3, '11:00') });
+
     // Explicit ids were inserted above: move each identity past them.
     for (const [table, col] of [['clinic', 'clinic_id'], ['doctor', 'doctor_id'], ['patient', 'patient_id'], ['visit', 'visit_id']]) {
       await t.run(`SELECT setval(pg_get_serial_sequence('${table}', '${col}'), (SELECT MAX(${col}) FROM ${table}))`);
     }
+    // The audit trail starts empty: loading demo data is not an edit anyone made.
+    await t.run('TRUNCATE audit_event RESTART IDENTITY');
   });
 }
 
