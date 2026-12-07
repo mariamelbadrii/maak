@@ -29,10 +29,15 @@ Every account uses the password **`Maak#2026`**. The sign-in pages also list the
 | Dr. Karim Adel | `dr.karim@nile-clinic.example` | Doctor | Nile Family Clinic |
 | Samar Fouad | `samar@shams-cardio.example` | Front desk | Shams Cardiology Centre |
 | Dr. Hesham Nassar | `dr.hesham@shams-cardio.example` | Doctor | Shams Cardiology Centre |
+| Sara Adel | `reception@rawda-hospital.example` | Front desk | Rawda Specialised Hospital |
+| Dr. Amr Shalaby, Dr. Nermeen Fouad | `dr.amr@`, `dr.nermeen@` … `rawda-hospital.example` | Doctors, internal medicine | Rawda Specialised Hospital |
+| Dr. Yasser Hamdy, Dr. Heba Lotfy | `dr.yasser@`, `dr.heba@` … `rawda-hospital.example` | Doctors, cardiology | Rawda Specialised Hospital |
 | Ahmed Samir | `ahmed.samir@patient.example` | Patient | Already shared with Shams |
 | Fatma Hassan | `fatma.hassan@patient.example` | Patient | Has an overdue follow-up |
 | Youssef, Nour, Mahmoud, Salma | `youssef.ibrahim@`, `nour.elsayed@`, `mahmoud.abdelrahman@`, `salma.mostafa@` … `patient.example` | Patients | |
 | Examiner | `examiner@maak.example` | Database explorer only | |
+
+**Clinic administrators** (a flag beside the role, not a role): Dr. Mona Fathy at Nile, Dr. Hesham Nassar at Shams, Dr. Amr Shalaby at Rawda. Dr. Karim and the front desks are not.
 
 Everyone signs in at **`/signin/`**: choose **Sign in as Patient, Front desk or Doctor**, then enter an email and password. The server checks that the account really has the chosen role and refuses it otherwise. There is no public registration and no role switcher after sign-in. Your role, clinic and patient record come from your account in the database.
 
@@ -66,11 +71,11 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
 - **Screens for each role.**
   - A dashboard for each role.
   - Reports: takings, patients seen, and missed follow-ups.
-  - Blocked time for leave; booking into it is refused.
+  - Blocked time for leave (removed in round four; see below).
   - Every appointment move is recorded with its reason.
   - A notification centre with an unread count.
 - **Self-service.**
-  - A clinic's owner adds staff logins and sets the clinic's specialty and fees. The specialty comes from a controlled list, also used for doctors and referrals.
+  - The clinic administrator adds staff logins and sets the clinic's specialty and fees. The specialty comes from a controlled list, also used for doctors and referrals.
   - A patient can find clinics by specialty.
   - A patient can download their record as a PDF, through the browser's "Save as PDF".
   - Anyone can reset a forgotten password by email.
@@ -134,6 +139,32 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
   - The patient app's header actions are in an avatar menu.
   - Tighter stat tiles and clearer tile captions.
 - **Migrations without a reset.** `SCHEMA_VERSION` stays at 4. Changes since then live in `schema-additive.sql`, which runs at every start and is written to be safe to repeat (`IF NOT EXISTS`, `DROP POLICY IF EXISTS`, `CREATE OR REPLACE`). Existing data is kept.
+
+## Round four
+
+- **Revoking the home clinic now works.**
+  - Before: the clinic that registered a patient read their allergies, conditions, medicines and history for ever. The Share screen did not list it, so the patient could not revoke it.
+  - Now the Share screen lists the home clinic ("Registered you") with its own Revoke button. Revoking sets `patient.home_access_revoked_at`, and `maak_home()` stops answering true for that clinic.
+  - Its doctors then keep only the visits they wrote and the patient's identity, so they can still book and bill. A new code and approval give access back.
+  - The fix suggested in the brief was not used: making the home clinic an ordinary grant would have *widened* its access, because any grant shares every other clinic's consultation summaries. The home clinic has never seen other clinics' visits without a code.
+  - Test: *revoking the HOME clinic…* in `test/access.test.js`. It checks every doctor and desk route and direct SQL for sentinel values. It fails without the fix (checked by removing the fix).
+- **Clinic administrator** (`user_account.is_clinic_admin`, checked by `maak_is_clinic_admin()`; `maak_is_staff()` is unchanged).
+  - Whoever applied through `/join` gets the flag when the platform administrator approves the clinic, doctor or front desk.
+  - It opens staff (add, reset password, deactivate, reactivate), fees setup, reports and takings, and the clinic profile (names, area, address, phone, working hours).
+  - It changes **no** clinical permission. A front-desk administrator still sees no consultations; a doctor administrator reads exactly what any doctor at the clinic reads.
+  - A deactivated login is signed out at once and cannot sign in; what that person wrote stays.
+  - **The platform administrator and the clinic administrator are different people, and neither reads a patient record.** The platform administrator approves clinics. It can no longer create clinic logins: a password it had seen once would be a way into patient records. Each clinic now adds its own staff.
+- **Three menus.** Each menu offers only what the database lets that person do.
+  - Doctor: Dashboard, Today, My patients, Consultations, Results waiting for me, Follow-ups I ordered, Record access.
+  - Front desk: Dashboard, Today, Patients, Check-in & walk-ins, Fees & receipts, Follow-up calls, Access requests, Paper results to attach.
+  - Clinic administrator: a separate, labelled *Clinic administration* section with Staff, Fees setup, Reports & takings, Clinic profile.
+  - Typing the address of a screen not in your menu takes you back to the dashboard. The server refuses the data in any case.
+  - The desk's results screen was kept, renamed *Paper results to attach*: it is the working tray where the desk files paper results (US-7.5). It was not empty.
+- **Blocked time removed** (screen, routes and booking check). The `doctor_block` table stays, unused, so no data is erased. On *Today at a glance*, hours outside the clinic's working day are shaded and labelled *Clinic closed*.
+- **A hospital in the demo data:** Rawda Specialised Hospital, Manial, Cairo (`facility_type = 'hospital'`).
+  - Four doctors (internal medicine and cardiology) and a front desk.
+  - Two past visits on Ahmed's record. Ahmed and Rawda see them in full, and Shams (which has a code) sees their summaries.
+  - No departments, wards or admissions: a hospital is a facility like any clinic.
 
 ## Route names in the brief
 
@@ -236,7 +267,7 @@ All in `schema.sql`. The application applies and versions it on start.
 | `consult_template`, `template_field` | Pick-lists per specialty that fill the consultation form |
 | `visit_vitals`, `referral` | Vital signs; referral to a specialty with a reason |
 | `visit_charge`, `receipt` | The fee for a visit (first / follow-up, paid) and its numbered receipt. Readable only by the clinic (and the patient's own receipts) |
-| `doctor_block`, `appointment_change` | Blocked time; each move of an appointment, with who, when and why |
+| `doctor_block`, `appointment_change` | Blocked time (unused since round four, kept so nothing is erased); each move of an appointment, with who, when and why |
 | `notification` | Per-user notifications, written by database triggers |
 | `grant_scope` | Which categories a clinic with access may see; no rows means the whole record |
 | `password_reset` | SHA-256 of each single-use reset token, 30-minute expiry. No application-role access at all |
@@ -316,7 +347,7 @@ Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
   - An image's source (`clinic` or `patient`) cannot be forged in either direction.
   - With a scope of only "visits", prescriptions, orders, results and the profile are hidden. No scope rows means everything is shared.
   - A reset link works once, expires, and signs out every session.
-  - Also tested: drug warnings, fees and receipts, notifications, the owner adding staff, blocked time, appointment history, and the audit trail being append-only.
+  - Also tested: drug warnings, fees and receipts, notifications, the clinic administrator adding and deactivating staff, appointment history, and the audit trail being append-only.
 
 **Browser and accessibility:** `npm run test:browser` runs `test/browser-journey.js` and `test/browser-v4.js`.
 
@@ -373,7 +404,7 @@ Not done: a session with a real screen-reader user. Automated tools and the chec
 - **Reminders.** They appear only inside the app; there is no SMS, email or push (out of scope). The patient sees them when they open the app.
 - **Language.** Clinical free text appears exactly as the clinician typed it and is not translated (out of scope). The interface is fully bilingual.
 - **Time zone.** It is fixed to Africa/Cairo for all clinics.
-- **Account management.** A clinic's owner manages its own staff. A non-owner's lost password is reset by the owner or by the email link.
+- **Account management.** The clinic administrator manages its own staff. Anyone else's lost password is reset by the administrator or by the email link.
 - **Revocation in an open page.** The API refuses access at once after a revoke. A Shams page that is already open notices within about 8 seconds.
 - **Free hosting.** The free Neon database pauses when idle, so the first request after a pause can take a few seconds.
 - **Prescriptions.** They are free text, with no drug database. The allergy and duplicate warning is a match on the medicine's name, not an interaction check. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.

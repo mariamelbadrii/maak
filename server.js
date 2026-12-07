@@ -131,6 +131,9 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   }
   // US-1.1: a doctor cannot be double-booked. The advisory lock makes two simultaneous
   // bookings for the same doctor wait for each other, so the check below cannot race.
+  // ?mine=1 from a doctor narrows a clinic list to that doctor; 0 means the whole clinic.
+  const mineDoc = (req) => (req.query.mine === '1' && req.user.role === 'doctor' ? req.user.doctor_id : 0);
+
   async function assertFree(t, doctor, startsAt, duration, exceptId) {
     await t.run('SELECT pg_advisory_xact_lock(91, @d)', { d: doctor.doctor_id });
     const s1 = toMin(startsAt), e1 = s1 + duration;
@@ -139,12 +142,6 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       WHERE a.doctor_id = @d AND substr(a.starts_at, 1, 10) = @day AND a.status IN ('booked', 'checked_in')
         AND a.appointment_id <> @x`, { d: doctor.doctor_id, day: startsAt.slice(0, 10), x: exceptId || 0 });
     const hit = rows.find((a) => { const s2 = toMin(a.starts_at); return s1 < s2 + a.duration_min && s2 < e1; });
-    const block = await t.get(`SELECT starts_at, ends_at, reason FROM doctor_block WHERE doctor_id = @d AND starts_at < @e AND ends_at > @s`,
-      { d: doctor.doctor_id, s: startsAt, e: `${startsAt.slice(0, 11)}${String(Math.floor(e1 / 60)).padStart(2, '0')}:${String(e1 % 60).padStart(2, '0')}` });
-    if (block) {
-      throw new HttpError(409, `${doctor.name} is not available then (blocked ${block.starts_at.slice(5)} – ${block.ends_at.slice(5)}${block.reason ? `: ${block.reason}` : ''})`,
-        { code: 'blocked', ar: `${doctor.name_ar || doctor.name} غير متاح في هذا الوقت (وقت محجوب)` });
-    }
     if (hit) {
       throw new HttpError(409, `That time is taken: ${doctor.name} has ${hit.name || 'a patient'} at ${hit.starts_at.slice(11)}`,
         { code: 'taken', ar: `هذا الموعد محجوز: لدى ${doctor.name_ar || doctor.name} مريض في ${hit.starts_at.slice(11)}` });
@@ -308,7 +305,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     out.lists = { cancel_reasons: CANCEL_REASONS, routes: ROUTES,
       specialties: await t.all('SELECT specialty_id, code, label, label_ar FROM specialty ORDER BY label'),
       order_types: await t.all('SELECT * FROM order_type ORDER BY sort') };
-    if (req.user.clinic_id) out.owner = (await t.get('SELECT maak_is_owner() AS o')).o;
+    // Clinic administrator: a flag beside the role (round four §2). It opens the business screens only.
+    if (req.user.clinic_id) out.clinic_admin = out.owner = (await t.get('SELECT maak_is_clinic_admin() AS o')).o;
     out.unread = (await t.get('SELECT count(*)::int AS n FROM notification WHERE read_at IS NULL')).n;
     return out;
   });
@@ -386,8 +384,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const password = auth.newPassword();
     const role = a.contact_is_director ? 'doctor' : 'assistant';
     // US-7.4: whoever applied owns the clinic's account and can add their own colleagues.
-    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id, clinic_owner)
-                 VALUES (@e, @h, @r, @n, @c, @d, true)`,
+    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id, clinic_owner, is_clinic_admin)
+                 VALUES (@e, @h, @r, @n, @c, @d, true, true)`,
     { e: a.contact_email, h: auth.hashPassword(password), r: role, n: a.contact_name, c: clinic.clinic_id, d: role === 'doctor' ? doc.doctor_id : null });
     await t.run(`UPDATE clinic_application SET status = 'approved', checked_licence = true, checked_syndicate = true, checked_director = true,
                  decided_at = now(), decided_by = @by, decision_note = @note, clinic_id = @c WHERE application_id = @id`,
@@ -413,28 +411,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return clinics.map((c) => ({ ...c, staff: staff.filter((s) => s.clinic_id === c.clinic_id), doctors_without_login: doctors.filter((d) => d.clinic_id === c.clinic_id) }));
   });
 
-  route('post', '/api/admin/clinics/:id/staff', 'admin', 'Add a doctor or front-desk account to a clinic (password shown once).', async (req, t) => {
-    const b = req.body || {};
-    const c = await t.get('SELECT clinic_id FROM clinic WHERE clinic_id = @c', { c: Number(req.params.id) || 0 });
-    if (!c) throw new HttpError(404, 'Clinic not found', { code: 'not_found', ar: 'العيادة غير موجودة' });
-    const role = str(b.role);
-    if (!['doctor', 'assistant'].includes(role)) throw bad('Choose doctor or front desk', 'اختر طبيب أو استقبال', 'missing_role');
-    const name = need(b, 'name', 'full name', 'الاسم الكامل');
-    const email = emailOf(b.email);
-    if (await emailTaken(t, email)) throw new HttpError(409, 'This email already has an account', { code: 'email_taken', ar: 'هذا البريد له حساب بالفعل' });
-    let doctorId = null;
-    if (role === 'doctor') {
-      const syn = need(b, 'syndicate_no', 'Medical Syndicate number', 'رقم عضوية النقابة', 60);
-      doctorId = (await t.get(`INSERT INTO doctor (clinic_id, name, name_ar, specialty, specialty_id, syndicate_no) VALUES (@c, @n, @na, @s, @sp, @sy) RETURNING doctor_id`,
-        { c: c.clinic_id, n: name, na: opt(b.name_ar, 200), s: opt(b.specialty, 100), sp: id(b.specialty_id) || null, sy: syn })).doctor_id;
-    }
-    const password = auth.newPassword();
-    await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id) VALUES (@e, @h, @r, @n, @c, @d)`,
-      { e: email, h: auth.hashPassword(password), r: role, n: name, c: c.clinic_id, d: doctorId });
-    return created({ login: { email, password, role, name } });
-  });
-
-  // ================================================================ CLINIC — appointments
+  // There is deliberately no route for the platform admin to create a clinic's logins: a password it
+  // saw once would be a way into patient records. Each clinic's administrator adds its own staff.
   route('get', '/api/clinic/appointments', STAFF_ROLES, 'Daily schedule of my clinic on ?date=YYYY-MM-DD (cancelled ones included).', async (req, t) => {
     const date = isDate(str(req.query.date)) ? str(req.query.date) : ymd();
     return t.all(`
@@ -547,6 +525,18 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   route('get', '/api/clinic/patients', STAFF_ROLES, 'Search ?q= by name (Arabic or English), phone, record number (MK-…) or 14-digit national ID. Only patients my clinic may see.', async (req, t) => {
     const q = latinDigits(str(req.query.q, 80));
     const digits = q.replace(/\D/g, '');
+    // A doctor's own list: patients they have seen or have booked, most recent first.
+    if (req.query.mine === '1' && req.user.role === 'doctor' && !q) {
+      return t.all(`
+        SELECT p.patient_id, p.mrn, p.name, p.name_ar, p.phone, p.date_of_birth, p.sex, p.national_id, x.last_seen, x.next_at, maak_granted(p.patient_id) AS via_grant
+        FROM patient p JOIN (
+          SELECT patient_id, max(substr(starts_at, 1, 10)) FILTER (WHERE status IN ('completed', 'checked_in')) AS last_seen,
+                 min(starts_at) FILTER (WHERE status = 'booked' AND starts_at >= @now) AS next_at
+          FROM appointment WHERE clinic_id = @c AND doctor_id = @doc GROUP BY patient_id
+        ) x ON x.patient_id = p.patient_id
+        ORDER BY coalesce(x.next_at, '0') DESC, x.last_seen DESC NULLS LAST LIMIT 60`,
+      { c: req.user.clinic_id, doc: req.user.doctor_id, now: `${ymd()} 00:00` });
+    }
     if (q.length < 2 && digits.length < 3) return [];
     return t.all(`
       SELECT p.patient_id, p.mrn, p.name, p.name_ar, p.phone, p.date_of_birth, p.sex, p.national_id,
@@ -790,6 +780,15 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       return created({ visit_id: row.visit_id, status: finalise ? 'final' : 'draft' });
     });
 
+  route('get', '/api/clinic/visits', ['doctor'], 'My consultations: drafts still open, then finalised ones from the last 60 days (?all=1: every doctor of my clinic).', async (req, t) =>
+    t.all(`SELECT v.visit_id, v.patient_id, v.visit_date, v.status, v.updated_at, v.doctor_id, d.name AS doctor_name, d.name_ar AS doctor_name_ar,
+                  p.name AS patient_name, p.name_ar AS patient_name_ar, p.mrn, vc.complaint, vc.diagnosis
+           FROM visit v JOIN patient p ON p.patient_id = v.patient_id JOIN doctor d ON d.doctor_id = v.doctor_id
+           LEFT JOIN visit_clinical vc ON vc.visit_id = v.visit_id
+           WHERE v.clinic_id = @c AND (@doc = 0 OR v.doctor_id = @doc) AND (v.status = 'draft' OR v.visit_date >= @since)
+           ORDER BY (v.status = 'draft') DESC, v.visit_date DESC, v.visit_id DESC LIMIT 80`,
+    { c: req.user.clinic_id, doc: req.query.all === '1' ? 0 : req.user.doctor_id, since: addDays(ymd(), -60) }));
+
   route('get', '/api/clinic/visits/:id', ['doctor'], 'One consultation of my clinic, for editing or review.', async (req, t) => {
     const [v] = await visitsFor(t, 'v.visit_id = @id AND v.clinic_id = @c', { id: id(req.params.id), c: req.user.clinic_id });
     if (!v) throw new HttpError(404, 'Consultation not found', { ar: 'الاستشارة غير موجودة' });
@@ -836,10 +835,10 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const items = await t.all(`
       SELECT f.*, p.name, p.name_ar, p.phone, p.mrn, d.name AS doctor_name, d.name_ar AS doctor_name_ar
       FROM follow_up f JOIN patient p ON p.patient_id = f.patient_id JOIN doctor d ON d.doctor_id = f.doctor_id
-      WHERE f.clinic_id = @c AND f.due_date <= @week AND f.status IN ('open', 'no_answer', 'reached')
+      WHERE f.clinic_id = @c AND f.due_date <= @week AND f.status IN ('open', 'no_answer', 'reached') AND (@doc = 0 OR f.doctor_id = @doc)
         AND NOT EXISTS (SELECT 1 FROM appointment a WHERE a.patient_id = f.patient_id AND a.clinic_id = f.clinic_id
                         AND a.status IN ('booked', 'checked_in') AND a.starts_at >= @today)
-      ORDER BY f.due_date, p.name`, { c: req.user.clinic_id, week: addDays(today, 6), today: `${today} 00:00` });
+      ORDER BY f.due_date, p.name`, { c: req.user.clinic_id, week: addDays(today, 6), today: `${today} 00:00`, doc: mineDoc(req) });
     const resolved = await t.all(`
       SELECT f.*, p.name, p.name_ar, p.mrn FROM follow_up f JOIN patient p ON p.patient_id = f.patient_id
       WHERE f.clinic_id = @c AND f.status IN ('declined', 'rebooked') AND f.contacted_at >= @since ORDER BY f.contacted_at DESC LIMIT 10`,
@@ -958,7 +957,11 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const log = await t.all(`
       SELECT ${tsLocal('l.at')} AS at, l.action, c.name AS clinic_name, c.name_ar AS clinic_name_ar, maak_staff_name(l.user_id) AS by_name
       FROM access_log l JOIN clinic c ON c.clinic_id = l.clinic_id WHERE l.patient_id = @p ORDER BY l.at DESC LIMIT 40`, p);
-    return { code: code || null, requests, clinics, history, log };
+    // The clinic that registered me reads my profile without a grant until I revoke it (round four §5).
+    const home = await t.get(`SELECT c.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address,
+                                     ${tsLocal('p.home_access_revoked_at')} AS revoked_at
+                              FROM patient p JOIN clinic c ON c.clinic_id = p.home_clinic_id WHERE p.patient_id = @p`, p);
+    return { code: code || null, requests, clinics, history, log, home: home || null };
   });
 
   route('post', '/api/me/codes', ['patient'], 'Generate a one-time access code (valid 10 minutes). Any earlier unused code is cancelled.', async (req, t) => {
@@ -996,7 +999,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return { revoked: r.n };
   });
 
-  require('./clinical')({ route, db, HttpError, bad, str, opt, id, isDate, ymd, addDays, created, STAFF_ROLES, auth, patientOr403, tsLocal, demo, assertFree, doctorOf,
+  require('./clinical')({ mineDoc, route, db, HttpError, bad, str, opt, id, isDate, ymd, addDays, created, STAFF_ROLES, auth, patientOr403, tsLocal, demo, assertFree, doctorOf,
     drugWarnings, staffName: async (t, u) => (u ? (await t.get('SELECT maak_staff_name(@u) AS n', { u })).n : null) });
 
   // ================================================================ API index (the "back end" link)

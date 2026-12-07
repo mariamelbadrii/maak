@@ -292,9 +292,12 @@ test('joining: a hospital applies, only the platform admin can approve after thr
   assert.deepEqual(me.clinic.doctors.map((d) => d.name), ['Dr. Laila Mansour']);
   assert.equal((await call('GET', '/api/clinic/patients?q=Fatma', { token: amr })).body.length, 0, 'a new clinic sees no other clinic\'s patients');
 
-  // The admin adds a doctor login; it works and belongs to the new clinic only.
-  assert.equal((await call('POST', `/api/admin/clinics/${appr.body.clinic_id}/staff`, { token: admin, body: { role: 'doctor', name: 'Dr. Tarek Zaki', email: 'dr.tarek@canal-hospital.example' } })).body.code, 'missing_syndicate_no');
-  const st = await call('POST', `/api/admin/clinics/${appr.body.clinic_id}/staff`, { token: admin, body: { role: 'doctor', name: 'Dr. Tarek Zaki', email: 'dr.tarek@canal-hospital.example', specialty: 'Orthopaedics', syndicate_no: 'DEMO-SYN-88001' } });
+  // The applicant (front desk here, not a doctor) is the clinic's administrator and adds the doctor
+  // login. The platform admin cannot create clinic logins at all: a password it saw would be a way in.
+  assert.equal(me.clinic_admin, true);
+  assert.equal((await call('POST', `/api/admin/clinics/${appr.body.clinic_id}/staff`, { token: admin, body: { role: 'doctor', name: 'X', email: 'x@canal-hospital.example' } })).status, 404);
+  assert.equal((await call('POST', '/api/clinic/staff', { token: amr, body: { role: 'doctor', name: 'Dr. Tarek Zaki', email: 'dr.tarek@canal-hospital.example' } })).body.code, 'missing_syndicate');
+  const st = await call('POST', '/api/clinic/staff', { token: amr, body: { role: 'doctor', name: 'Dr. Tarek Zaki', email: 'dr.tarek@canal-hospital.example', syndicate_no: 'DEMO-SYN-88001' } });
   assert.equal(st.status, 201, st.text);
   const tarek = await login('dr.tarek@canal-hospital.example', st.body.login.password);
   assert.equal((await call('GET', '/api/auth/me', { token: tarek })).body.clinic.clinic_id, appr.body.clinic_id);
@@ -468,7 +471,7 @@ test('§8.7: a reset link works once, expires, and signs out every session; staf
   await assert.rejects(db.as(await uidOf(AHMED), (t) => t.all('SELECT * FROM password_reset')), 'no one reads reset tokens through the app role');
 });
 
-test('fees, receipts, drug warnings, notifications, staff, blocks and the audit trail', async () => {
+test('fees, receipts, drug warnings, notifications, staff, rescheduling and the audit trail', async () => {
   const mona = await login(MONA), nadia = await login(NADIA), ahmed = await login(AHMED), hesham = await login(HESHAM);
   // A charge was created when the visit was finalised; the desk marks it paid and issues one receipt.
   const ch = (await call('GET', '/api/clinic/charges', { token: nadia })).body.find((c) => c.visit_id === NOTE_VISIT);
@@ -511,11 +514,9 @@ test('fees, receipts, drug warnings, notifications, staff, blocks and the audit 
   assert.equal((await call('POST', '/api/auth/login', { body: { email: 'new.desk@nile-clinic.example', password: add.body.login.password } })).status, 200);
   assert.equal((await call('POST', '/api/clinic/staff', { token: hesham, body: { role: 'doctor', name: 'No Syn', email: 'nosyn@shams.example' } })).body.code, 'missing_syndicate');
 
-  // US-1.5 and US-1.4: blocked time refuses bookings; moving an appointment keeps its history.
+  // US-1.4: moving an appointment keeps its history. (Blocked time, US-1.5, was removed in round four.)
   const day = addDays(ymd(), 20); // beyond the seeded bookings
-  const blk = await call('POST', '/api/clinic/blocks', { token: nadia, body: { doctor_id: 1, starts_at: `${day} 09:00`, ends_at: `${day} 12:00`, reason: 'Conference' } });
-  assert.equal(blk.status, 201, blk.text);
-  assert.equal((await call('POST', '/api/clinic/appointments', { token: nadia, body: { patient_id: 1, doctor_id: 1, starts_at: `${day} 10:00`, duration_min: 15 } })).body.code, 'blocked');
+  assert.equal((await call('GET', '/api/clinic/blocks', { token: nadia })).status, 404);
   const appt = await call('POST', '/api/clinic/appointments', { token: nadia, body: { patient_id: 1, doctor_id: 1, starts_at: `${day} 13:00`, duration_min: 15 } });
   const aid = appt.body.appointment.appointment_id;
   await call('PATCH', `/api/clinic/appointments/${aid}`, { token: nadia, body: { starts_at: `${day} 14:00`, change_reason: 'Patient asked' } });
@@ -528,6 +529,54 @@ test('fees, receipts, drug warnings, notifications, staff, blocks and the audit 
   await assert.rejects(db.run('DELETE FROM audit_event'), 'append-only');
   assert.equal((await call('GET', '/api/admin/audit', { token: mona })).status, 403);
   await assert.rejects(db.as(await uidOf(MONA), (t) => t.all('SELECT * FROM audit_event')));
+});
+
+test('clinic administrator: a flag beside the role that opens business screens only, never clinical ones', async () => {
+  const mona = await login(MONA), karim = await login('dr.karim@nile-clinic.example'), nadia = await login(NADIA);
+  // Mona (doctor) holds the flag; Karim (doctor, same clinic) and Nadia (front desk) do not.
+  assert.equal((await call('GET', '/api/auth/me', { token: mona })).body.clinic_admin, true);
+  assert.equal((await call('GET', '/api/auth/me', { token: karim })).body.clinic_admin, false);
+  assert.equal((await call('GET', '/api/auth/me', { token: karim })).body.user.role, 'doctor');
+  // Reports and takings, fees, staff and the clinic profile: the administrator only.
+  for (const path of ['/api/clinic/reports/takings', '/api/clinic/reports/seen', '/api/clinic/reports/missed']) {
+    assert.equal((await call('GET', path, { token: mona })).status, 200, path);
+    assert.equal((await call('GET', path, { token: karim })).status, 403, path);
+    assert.equal((await call('GET', path, { token: nadia })).status, 403, path);
+  }
+  assert.equal((await call('PUT', '/api/clinic/settings', { token: karim, body: { fee_first: 1, fee_follow_up: 1 } })).status, 403);
+  assert.equal((await call('POST', '/api/clinic/staff', { token: karim, body: { role: 'assistant', name: 'Nope Nope', email: 'nope@nile.example' } })).status, 403);
+  assert.equal((await call('GET', '/api/clinic/settings', { token: karim })).body.staff.length, 0);
+  const prof = { name: 'Nile Family Clinic', name_ar: 'عيادة النيل للأسرة', area: 'Maadi, Cairo', address: '21 Road 233, Degla', phone: '02 2358 4410', specialty_id: null, opens_at: '09:00', closes_at: '21:00' };
+  assert.equal((await call('PUT', '/api/clinic/profile', { token: karim, body: prof })).status, 403);
+  assert.equal((await call('PUT', '/api/clinic/profile', { token: mona, body: { ...prof, opens_at: '22:00' } })).status, 400);
+  assert.equal((await call('PUT', '/api/clinic/profile', { token: mona, body: { ...prof, opens_at: '08:30' } })).status, 200);
+  assert.equal((await call('GET', '/api/auth/me', { token: nadia })).body.clinic.opens_at, '08:30');
+  await call('PUT', '/api/clinic/profile', { token: mona, body: prof });
+  // Deactivating a login ends its sessions and stops it signing in; reactivating restores it.
+  const add = await call('POST', '/api/clinic/staff', { token: mona, body: { role: 'assistant', name: 'Temp Desk', email: 'temp.desk@nile-clinic.example' } });
+  const temp = await login('temp.desk@nile-clinic.example', add.body.login.password);
+  const tempId = await uidOf('temp.desk@nile-clinic.example');
+  assert.equal((await call('POST', `/api/clinic/staff/${tempId}/active`, { token: karim, body: { active: false } })).status, 403);
+  assert.equal((await call('POST', `/api/clinic/staff/${await uidOf(MONA)}/active`, { token: mona, body: { active: false } })).status, 403, 'not one\'s own login');
+  assert.equal((await call('POST', `/api/clinic/staff/${tempId}/active`, { token: mona, body: { active: false } })).status, 200);
+  assert.equal((await call('GET', '/api/auth/me', { token: temp })).status, 401);
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: 'temp.desk@nile-clinic.example', password: add.body.login.password } })).status, 401);
+  assert.equal((await call('POST', `/api/clinic/staff/${tempId}/active`, { token: mona, body: { active: true } })).status, 200);
+  await login('temp.desk@nile-clinic.example', add.body.login.password);
+  // Another clinic's administrator cannot touch Nile's staff.
+  const hesham = await login(HESHAM);
+  assert.equal((await call('POST', `/api/clinic/staff/${tempId}/active`, { token: hesham, body: { active: false } })).status, 404);
+  // The flag never widens clinical access: Mona-as-admin reads exactly what Karim-as-doctor reads,
+  // and the front desk with the flag would still be the front desk (maak_is_staff is unchanged).
+  const asMona = await call('GET', '/api/clinic/patients/5', { token: mona }), asKarim = await call('GET', '/api/clinic/patients/5', { token: karim });
+  assert.equal(asMona.status, asKarim.status);
+  assert.equal(JSON.stringify(asMona.body.visits), JSON.stringify(asKarim.body.visits));
+  await db.run(`UPDATE user_account SET is_clinic_admin = true WHERE email = @e`, { e: NADIA });
+  const deskAdmin = await login(NADIA);
+  const r = await call('GET', '/api/clinic/patients/2', { token: deskAdmin });
+  assert.equal(r.body.visits, null, 'a front desk administrator still sees no consultations');
+  assert.equal(r.body.profile.chronic_conditions, undefined);
+  await db.run(`UPDATE user_account SET is_clinic_admin = false WHERE email = @e`, { e: NADIA });
 });
 
 test('national ID: optional, 14 digits when given, a search key, and never a way round the access rules', async () => {
@@ -585,6 +634,67 @@ test('the front desk sees allergies and never conditions, medications or history
   // And it cannot write the table directly.
   await assert.rejects(db.as(nadiaUid, (t) => t.run(`UPDATE patient_profile SET medical_history = 'x' WHERE patient_id = @p RETURNING 1`, { p: pid })
     .then(async () => { const n = await t.get('SELECT count(*)::int AS n FROM patient_profile WHERE medical_history = @h', { h: 'x' }); if (n.n) throw new Error('desk wrote'); throw new Error('no-op'); })), /no-op|permission|policy/);
+});
+
+test('revoking the HOME clinic: its doctors lose allergies, conditions, medicines and history, and keep only their own visits', async () => {
+  const ahmed = await login(AHMED), mona = await login(MONA), nadia = await login(NADIA);
+  const P = { allergy_status: 'recorded', allergies: 'HOME-SENTINEL-allergy-8d2', chronic_conditions: 'HOME-SENTINEL-chronic-8d2',
+    current_medications: 'HOME-SENTINEL-meds-8d2', medical_history: 'HOME-SENTINEL-history-8d2' };
+  const before = await db.get('SELECT * FROM patient_profile WHERE patient_id = 1');
+  // Nile is Ahmed's home clinic: before the revoke its doctor reads the profile, without any grant.
+  assert.equal((await call('PUT', '/api/clinic/patients/1/profile', { token: mona, body: P })).status, 200);
+  assert.equal((await call('GET', '/api/clinic/patients/1', { token: mona })).body.profile.chronic_conditions, P.chronic_conditions);
+  // Nile never saw Shams' visit and still does not (the home clinic holds no grant).
+  const shamsVisit = 'Holter: occasional ventricular ectopics';
+  const ownVisit = 'Palpitations for 1 month. ECG in clinic';
+  assert.ok(!(await call('GET', '/api/clinic/patients/1', { token: mona })).text.includes(shamsVisit));
+
+  // Ahmed revokes his home clinic.
+  const share = (await call('GET', '/api/me/access', { token: ahmed })).body;
+  assert.equal(share.home.clinic_id, 1);
+  assert.equal(share.home.revoked_at, null);
+  assert.equal((await call('POST', '/api/me/access/1/revoke', { token: ahmed })).body.revoked, 1);
+  assert.ok((await call('GET', '/api/me/access', { token: ahmed })).body.home.revoked_at);
+
+  // Every screen the home clinic's doctor and desk can open: no allergy, condition, medicine or history.
+  const paths = ['/api/clinic/patients/1', '/api/clinic/patients/1/record', '/api/clinic/patients?q=Ahmed', `/api/clinic/appointments?date=${ymd()}`,
+    `/api/clinic/appointments?date=${addDays(ymd(), 3)}`, '/api/clinic/queue', '/api/clinic/dashboard', '/api/clinic/followups', '/api/clinic/orders', '/api/clinic/desk/orders'];
+  for (const [who, tok] of [['doctor', mona], ['front desk', nadia]]) {
+    for (const p of paths) {
+      const r = await call('GET', p, { token: tok });
+      for (const v of Object.values(P).filter((x) => x.startsWith('HOME-'))) assert.ok(!r.text.includes(v), `${who} ${p} still shows ${v} after the revoke`);
+      assert.ok(!r.text.includes(shamsVisit), `${who} ${p} shows another clinic's visit`);
+    }
+  }
+  const rec = await call('GET', '/api/clinic/patients/1', { token: mona });
+  assert.equal(rec.status, 200);
+  assert.equal(rec.body.profile, null);
+  assert.ok(rec.text.includes(ownVisit), 'the home clinic keeps the visits it wrote');
+  // By SQL, as the doctor and as the desk: nothing from the table, nothing from the allergy function.
+  for (const email of [MONA, NADIA]) {
+    const u = await uidOf(email);
+    assert.equal((await db.as(u, (t) => t.all('SELECT * FROM patient_profile WHERE patient_id = 1'))).length, 0);
+    assert.equal((await db.as(u, (t) => t.all('SELECT * FROM maak_profile_allergies(1)'))).length, 0);
+  }
+  // And it cannot write the profile back in.
+  assert.equal((await call('PUT', '/api/clinic/patients/1/profile', { token: mona, body: P })).status, 403);
+  assert.equal((await call('PUT', '/api/clinic/patients/1/profile', { token: nadia, body: { allergy_status: 'none' } })).status, 403);
+  // Another clinic's revoke was unaffected: the patient still sees everything.
+  assert.ok((await call('GET', '/api/me/record', { token: ahmed })).text.includes(P.chronic_conditions));
+
+  // Sharing again is the ordinary code → request → approval, after which the profile is back.
+  await db.run('DELETE FROM code_attempt');
+  const code = (await call('POST', '/api/me/codes', { token: ahmed })).body.code;
+  const req = await call('POST', '/api/clinic/access-requests', { token: nadia, body: { code } });
+  assert.equal(req.status, 201, req.text);
+  await call('POST', `/api/me/requests/${req.body.request_id}`, { token: ahmed, body: { approve: true } });
+  assert.equal((await call('GET', '/api/clinic/patients/1', { token: mona })).body.profile.chronic_conditions, P.chronic_conditions);
+
+  // Put the seed back for the tests after this one.
+  await db.run('UPDATE access_grant SET revoked_at = now() WHERE patient_id = 1 AND clinic_id = 1 AND revoked_at IS NULL');
+  await db.run('UPDATE patient SET home_access_revoked_at = NULL WHERE patient_id = 1');
+  await db.run(`UPDATE patient_profile SET allergy_status = @s, allergies = @a, chronic_conditions = @c, current_medications = @m, medical_history = @h WHERE patient_id = 1`,
+    { s: before.allergy_status, a: before.allergies, c: before.chronic_conditions, m: before.current_medications, h: before.medical_history });
 });
 
 test('allergy status: "none" and "unknown" are different, and "recorded" needs the allergy named', async () => {

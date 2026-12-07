@@ -1,5 +1,5 @@
 // Ma'ak platform admin: review applications to join (check licences, approve or turn down),
-// see every clinic and add staff accounts. The admin cannot read any patient record.
+// see every clinic and who works there. Each clinic's own administrator adds its staff. The admin cannot read any patient record.
 import { t, lang, setLang, api, useSession, session, html, $, $$, formData, showError, msg, icon, tag, openDialog, toast,
   changePasswordDialog, demoAccounts, LOCALE, pick } from '/shared.js';
 
@@ -159,43 +159,12 @@ async function showClinics() {
   try { list = await api('GET', '/api/admin/clinics'); } catch (e) { return showError(main, e); }
   main.innerHTML = html`${list.map((c) => html`<article class="card" aria-labelledby="c${c.clinic_id}">
     <div class="row"><h2 id="c${c.clinic_id}" style="margin:0">${pick(c.name, c.name_ar)}</h2>${c.facility_type ? html`<span class="tag booked">${t(`j.type.${c.facility_type}`)}</span>` : ''}
-      <span class="spacer"></span><button type="button" class="btn" data-add="${c.clinic_id}" data-name="${c.name}">${icon.plus}${t('ad.addstaff')}</button></div>
+</div>
     ${facts([[t('j.address'), c.area], [t('j.phone'), c.phone, true], [t('ad.licence'), c.moh_licence_no, true], [t('ad.joined'), when(c.joined_at)], [t('ad.patients'), String(c.patients)]])}
-    <h3 style="margin-bottom:0">${t('ad.staff')} (${c.staff.length})</h3>
+    <h3 style="margin-bottom:0">${t('ad.staff')} (${c.staff.length})</h3><p class="small muted">${t('ad.staff.own')}</p>
     <ul class="staff">${c.staff.map((s) => html`<li><b>${s.display_name}</b> · ${t(`si.${s.role}`)}${s.specialty ? ` · ${s.specialty}` : ''} · <code dir="ltr">${s.email}</code></li>`)}
       ${c.doctors_without_login.map((d) => html`<li><b>${d.name}</b> · ${t('si.doctor')}${d.specialty ? ` · ${d.specialty}` : ''}</li>`)}</ul>
   </article>`)}`.s;
-  $$('[data-add]', main).forEach((b) => { b.onclick = () => addStaff(b.dataset.add, b.dataset.name); });
-}
-
-function addStaff(clinicId, clinicName) {
-  const dlg = openDialog({
-    title: `${t('ad.addstaff')} — ${clinicName}`,
-    body: html`<form id="af" class="stack" novalidate>
-      <fieldset><legend>${t('ad.role')}</legend><div class="opts">
-        <label class="opt"><input type="radio" name="role" value="doctor" checked>${t('si.doctor')}</label>
-        <label class="opt"><input type="radio" name="role" value="assistant">${t('si.assistant')}</label></div></fieldset>
-      <div class="field"><label for="a-name">${t('j.dname')}</label><input id="a-name" name="name" required autocomplete="off"></div>
-      <div class="field"><label for="a-email">${t('j.cemail')}</label><input id="a-email" name="email" type="email" dir="ltr" required autocomplete="off"></div>
-      <div id="docf" class="stack">
-        <div class="field"><label for="a-syn">${t('j.dsyn')}</label><input id="a-syn" name="syndicate_no" dir="ltr" required></div>
-        <div class="field"><label for="a-spec">${t('set.spec')}</label><select id="a-spec" name="specialty_id"><option value="">—</option></select></div></div>
-      <div id="af-err"></div></form>`,
-    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="af" class="btn primary">${t('ad.add')}</button>`,
-  });
-  const f = $('#af', dlg);
-  api('GET', '/api/specialties').then((list) => { for (const x of list) { const o = document.createElement('option'); o.value = x.specialty_id; o.textContent = pick(x.label, x.label_ar); $('#a-spec', dlg).append(o); } }).catch(() => {});
-  const sync = () => { $('#docf', dlg).hidden = f.elements.role.value !== 'doctor'; };
-  [...f.elements.role].forEach((r) => { r.onchange = sync; });
-  f.onsubmit = async (ev) => {
-    ev.preventDefault();
-    const d = formData(f);
-    if (d.role !== 'doctor') { delete d.syndicate_no; delete d.specialty_id; }
-    try {
-      const r = await api('POST', `/api/admin/clinics/${clinicId}/staff`, d);
-      showLogin1(clinicName, r.login, () => showClinics());
-    } catch (e) { showError($('#af-err', dlg), e); }
-  };
 }
 
 // US-7.6: who changed what, and when. Append-only; the platform admin reads it, nobody can edit it.

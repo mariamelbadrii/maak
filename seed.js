@@ -29,15 +29,23 @@ const CLINICS = [
   // ..., specialty, fee first visit (كشف), fee follow-up (إعادة) in EGP
   [1, 'Nile Family Clinic', 'عيادة النيل للأسرة', 'Maadi, Cairo', '02 2358 4410', 'polyclinic', 'DEMO-MOH-0417', 'general_practice', 300, 150],
   [2, 'Shams Cardiology Centre', 'مركز شمس لأمراض القلب', 'Heliopolis, Cairo', '02 2417 9063', 'centre', 'DEMO-MOH-0932', 'cardiology', 500, 250],
+  // A hospital, to show one enters the record like any clinic (round four §4). Invented name and licence.
+  [3, 'Rawda Specialised Hospital', 'مستشفى الروضة التخصصي', 'Manial, Cairo', '02 2364 1180', 'hospital', 'DEMO-MOH-1504', 'internal_medicine', 600, 350],
 ];
 const DOCTORS = [
   [1, 1, 'Dr. Mona Fathy', 'د. منى فتحي', 'Family Medicine', 'DEMO-SYN-20411'],
   [2, 1, 'Dr. Karim Adel', 'د. كريم عادل', 'Internal Medicine', 'DEMO-SYN-31876'],
   [3, 2, 'Dr. Hesham Nassar', 'د. هشام نصار', 'Cardiology', 'DEMO-SYN-15530'],
+  [4, 3, 'Dr. Amr Shalaby', 'د. عمرو شلبي', 'Internal Medicine', 'DEMO-SYN-22870'],
+  [5, 3, 'Dr. Nermeen Fouad', 'د. نرمين فؤاد', 'Internal Medicine', 'DEMO-SYN-27315'],
+  [6, 3, 'Dr. Yasser Hamdy', 'د. ياسر حمدي', 'Cardiology', 'DEMO-SYN-19442'],
+  [7, 3, 'Dr. Heba Lotfy', 'د. هبة لطفي', 'Cardiology', 'DEMO-SYN-30158'],
 ];
 // id, name, Arabic name, phone, email, date of birth, sex, home clinic
 // Street addresses are invented; the areas are real Cairo districts.
-const ADDRESSES = { 1: '21 Road 233, Degla', 2: '7 El-Merghany Street' };
+// Working day; the day strip greys the hours outside it.
+const HOURS = { 1: ['09:00', '21:00'], 2: ['12:00', '22:00'], 3: ['08:00', '22:00'] };
+const ADDRESSES = { 1: '21 Road 233, Degla', 2: '7 El-Merghany Street', 3: '9 El-Manial Street' };
 // Fictional 14-digit national numbers (century, birth date, governorate 01 = Cairo, serial, check digit).
 // Youssef has none: a patient without a national ID must still be registered and found.
 const NATIONAL_IDS = { 1: '26803140101235', 2: '27909020102484', 4: '29012080103361', 5: '25501300101972', 6: '28604170102519' };
@@ -99,6 +107,11 @@ const STAFF = [
   ['dr.karim@nile-clinic.example', 'doctor', 'Dr. Karim Adel', 1, 2],
   ['samar@shams-cardio.example', 'assistant', 'Samar Fouad', 2, null],
   ['dr.hesham@shams-cardio.example', 'doctor', 'Dr. Hesham Nassar', 2, 3],
+  ['reception@rawda-hospital.example', 'assistant', 'Sara Adel', 3, null],
+  ['dr.amr@rawda-hospital.example', 'doctor', 'Dr. Amr Shalaby', 3, 4],
+  ['dr.nermeen@rawda-hospital.example', 'doctor', 'Dr. Nermeen Fouad', 3, 5],
+  ['dr.yasser@rawda-hospital.example', 'doctor', 'Dr. Yasser Hamdy', 3, 6],
+  ['dr.heba@rawda-hospital.example', 'doctor', 'Dr. Heba Lotfy', 3, 7],
   ['examiner@maak.example', 'examiner', 'Examiner (read-only database)', null, null],
   ['admin@maak.example', 'admin', 'Ma\'ak platform admin', null, null],
 ];
@@ -143,6 +156,20 @@ function visits(d) {
       private_note: 'Holter arranged privately via a colleague — not billed through the centre.',
       summary: 'Holter: occasional ventricular ectopics, no sustained arrhythmia. Echo normal. Started bisoprolol for symptom control.',
       rx: [['Bisoprolol', '2.5 mg', 'Oral', 'Once daily', '30 days', null]] },
+    // Ahmed at Rawda Specialised Hospital (a hospital: a facility like any other). Nile and Shams see
+    // these only through a grant, exactly as for a clinic.
+    { id: 10, patient: 1, clinic: 3, doctor: 4, date: d(-610),
+      complaint: 'Vomiting and diarrhoea since last night', examination: 'Dehydrated. Temp 37.9 °C. Pulse 104. BP 112/70. Abdomen soft, mildly tender.',
+      diagnosis: 'Acute gastroenteritis with dehydration', plan: 'IV fluids in the day unit, oral rehydration at home. Return if blood in stool.',
+      private_note: 'Ate out at a wedding the night before; two other guests unwell.',
+      summary: 'Acute gastroenteritis with dehydration. IV fluids, then oral rehydration. Recovered the same day.',
+      rx: [['Oral rehydration salts', '1 sachet', 'Oral', 'After each loose stool', '3 days', 'Dissolve in 200 mL water']] },
+    { id: 11, patient: 1, clinic: 3, doctor: 6, date: d(-400),
+      complaint: 'Check-up requested by employer', examination: 'BP 128/82. Pulse 72 regular. Heart sounds normal. ECG normal.',
+      diagnosis: 'Fit for work — no cardiac findings', plan: 'Lifestyle advice: stop smoking, walk daily. Repeat check in a year.',
+      private_note: 'Smokes ~10/day. Not ready to stop.',
+      summary: 'Employer check-up at the cardiology clinic. BP 128/82, ECG normal. Advised to stop smoking.',
+      rx: [] },
     // Fatma Hassan: type 2 diabetes
     { id: 5, patient: 2, clinic: 1, doctor: 1, date: d(-110),
       complaint: 'Thirst and frequent urination', examination: 'Fasting glucose 168 mg/dL, HbA1c 7.6%. BMI 31.',
@@ -218,7 +245,8 @@ async function seed(db) {
       await t.run(`INSERT INTO clinic (clinic_id, name, name_ar, area, phone, facility_type, moh_licence_no, joined_at, specialty_id, fee_first, fee_follow_up)
                    VALUES (@id, @name, @ar, @area, @phone, @type, @licence, now() - interval '200 days', @sp, @f1, @f2)`,
       { id, name, ar, area, phone, type, licence, sp: spec[sp], f1, f2 });
-      await t.run('UPDATE clinic SET address = @a WHERE clinic_id = @id', { id, a: ADDRESSES[id] || null });
+      await t.run('UPDATE clinic SET address = @a, opens_at = @o, closes_at = @cl WHERE clinic_id = @id',
+        { id, a: ADDRESSES[id] || null, o: (HOURS[id] || [])[0] || null, cl: (HOURS[id] || [])[1] || null });
     }
     // The old free-text specialty is kept (nothing that reads it breaks) and backfilled into the controlled list.
     const fromText = (txt) => { const l = String(txt || '').toLowerCase(); if (!l) return null; const hit = SPECIALTIES.find(([, label]) => label.toLowerCase().includes(l) || l.includes(label.toLowerCase().split(' /')[0])); return hit ? spec[hit[0]] : null; };
@@ -299,7 +327,7 @@ async function seed(db) {
     }
 
     const seenAt = new Set();
-    let vid = 10;
+    let vid = 20; // 1-11 are the story visits above
     for (const h of history) {
       const list = ROUTINE[h.clinic];
       const [complaint, exam, dx, plan, summary, rx] = list[(vid + h.patient) % list.length];
@@ -324,11 +352,12 @@ async function seed(db) {
     await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @c, @e, @dx, @p)`,
       { id: vid, c: 'Dyspepsia review', e: 'Abdomen soft, non-tender.', dx: 'Dyspepsia — resolved', p: 'Stop omeprazole. Paracetamol rather than ibuprofen for back pain.' });
 
-    // The first doctor of each clinic owns its account: manages staff logins and fees (US-7.4).
-    const OWNERS = ['dr.mona@nile-clinic.example', 'dr.hesham@shams-cardio.example'];
+    // The first doctor of each clinic is its administrator (round four §2): staff logins, fees, reports,
+    // clinic profile. Dr. Karim at the same clinic is not, so the difference shows in the demo.
+    const OWNERS = ['dr.mona@nile-clinic.example', 'dr.hesham@shams-cardio.example', 'dr.amr@rawda-hospital.example'];
     for (const [email, role, name, clinic, doctor] of STAFF) {
-      await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id, clinic_owner)
-                   VALUES (@email, @hash, @role, @name, @clinic, @doctor, @owner)`, { email, hash, role, name, clinic, doctor, owner: OWNERS.includes(email) });
+      await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, clinic_id, doctor_id, clinic_owner, is_clinic_admin)
+                   VALUES (@email, @hash, @role, @name, @clinic, @doctor, @owner, @owner)`, { email, hash, role, name, clinic, doctor, owner: OWNERS.includes(email) });
     }
     for (const [id, name, , , email] of PATIENTS) {
       await t.run(`INSERT INTO user_account (email, password_hash, role, display_name, patient_id)
@@ -442,9 +471,7 @@ async function seed(db) {
     await t.run(`INSERT INTO receipt (visit_id, clinic_id, patient_id, number, amount, issued_at, issued_by)
                  VALUES (3, 1, 1, @n, 150, (@date || ' 13:05')::timestamp, @by)`, { n: `R1-${today.slice(0, 4)}-0001`, date: d(-20), by: nadia });
 
-    // Dr. Karim is away tomorrow afternoon; Ahmed's review was moved once.
-    await t.run(`INSERT INTO doctor_block (doctor_id, clinic_id, starts_at, ends_at, reason, created_by)
-                 VALUES (2, 1, @s, @e, 'Conference', @by)`, { s: at(1, '13:00'), e: at(1, '18:00'), by: nadia });
+    // Ahmed's review was moved once.
     const moved = await t.get(`SELECT appointment_id FROM appointment WHERE patient_id = 1 AND clinic_id = 1 AND starts_at = @s`, { s: at(3, '11:00') });
     await t.run(`INSERT INTO appointment_change (appointment_id, from_starts_at, to_starts_at, from_doctor_id, to_doctor_id, reason, changed_at, changed_by)
                  VALUES (@a, @from, @to, 2, 2, 'Patient asked for a later day', now() - interval '2 days', @by)`,

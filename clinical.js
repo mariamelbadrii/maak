@@ -14,7 +14,7 @@ const CATEGORIES = ['visits', 'prescriptions', 'orders', 'results', 'profile'];
 const RESET_MINUTES = 30;
 
 module.exports = function register(ctx) {
-  const { route, db, HttpError, bad, str, opt, id, isDate, ymd, addDays, created, STAFF_ROLES, auth, patientOr403, tsLocal, demo, assertFree, doctorOf } = ctx;
+  const { mineDoc, route, db, HttpError, bad, str, opt, id, isDate, ymd, addDays, created, STAFF_ROLES, auth, patientOr403, tsLocal, demo, assertFree, doctorOf } = ctx;
   const notFound = (en, ar) => new HttpError(404, en, { code: 'not_found', ar });
   const money = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e6) throw bad('Enter an amount in pounds', 'أدخل المبلغ بالجنيه'); return Math.round(n * 100) / 100; };
 
@@ -125,8 +125,8 @@ module.exports = function register(ctx) {
              r.value AS result_value, r.report AS result_report, r.abnormal AS result_abnormal, r.recorded_on AS result_on, (r.order_id IS NOT NULL) AS has_result
       FROM clinic_order o JOIN order_type ot ON ot.code = o.type_code JOIN visit v ON v.visit_id = o.visit_id JOIN patient p ON p.patient_id = v.patient_id
       LEFT JOIN order_result r ON r.order_id = o.order_id
-      WHERE v.clinic_id = @c AND o.type_code <> 'operation' AND o.ordered_on >= @since
-      ORDER BY (r.order_id IS NOT NULL), o.urgent DESC, o.ordered_on DESC LIMIT 100`, { c: req.user.clinic_id, since: addDays(ymd(), -120) });
+      WHERE v.clinic_id = @c AND o.type_code <> 'operation' AND o.ordered_on >= @since AND (@doc = 0 OR v.doctor_id = @doc)
+      ORDER BY (r.order_id IS NOT NULL), o.urgent DESC, o.ordered_on DESC LIMIT 100`, { c: req.user.clinic_id, since: addDays(ymd(), -120), doc: mineDoc(req) });
     const media = rows.length ? await t.all(`SELECT attachment_id, order_id, content_type, byte_size, caption, source FROM order_attachment WHERE order_id = ANY(@o::int[]) ORDER BY attachment_id`,
       { o: `{${rows.map((o) => o.order_id).join(',')}}` }) : [];
     for (const o of rows) o.media = media.filter((m) => m.order_id === o.order_id);
@@ -257,8 +257,7 @@ module.exports = function register(ctx) {
     const wk = await t.get(`SELECT count(*) FILTER (WHERE status = 'checked_in')::int AS waiting, count(*) FILTER (WHERE status <> 'cancelled')::int AS today
                             FROM appointment WHERE clinic_id = @c AND substr(starts_at, 1, 10) = @d AND is_walk_in`, { c, d: today });
     const docs = await t.get(`SELECT count(*)::int AS total,
-        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = d.doctor_id AND substr(a.starts_at, 1, 10) = @d AND a.status <> 'cancelled')
-                           AND NOT EXISTS (SELECT 1 FROM doctor_block b WHERE b.doctor_id = d.doctor_id AND b.starts_at <= @now AND b.ends_at > @now))::int AS "in"
+        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = d.doctor_id AND substr(a.starts_at, 1, 10) = @d AND a.status <> 'cancelled'))::int AS "in"
       FROM doctor d WHERE d.clinic_id = @c`, { c, d: today, now: `${today} ${new Date().toLocaleTimeString('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit' })}` });
     // Patients seen per day over the last seven days, for the "This week" bars.
     const from = addDays(today, -6);
@@ -272,16 +271,27 @@ module.exports = function register(ctx) {
       out.my_today = (await t.get(`SELECT count(*) FILTER (WHERE status IN ('booked', 'checked_in'))::int AS left, count(*) FILTER (WHERE status = 'checked_in')::int AS waiting
                                    FROM appointment WHERE clinic_id = @c AND doctor_id = @doc AND substr(starts_at, 1, 10) = @d`, { c, doc: req.user.doctor_id, d: today }));
       out.drafts = (await t.get(`SELECT count(*)::int AS n FROM visit WHERE clinic_id = @c AND doctor_id = @doc AND status = 'draft'`, { c, doc: req.user.doctor_id })).n;
+      const mf = await t.get(`SELECT count(*)::int AS n, count(*) FILTER (WHERE due_date < @d)::int AS overdue FROM follow_up
+                              WHERE clinic_id = @c AND doctor_id = @doc AND status IN ('open', 'no_answer') AND due_date <= @w`,
+      { c, doc: req.user.doctor_id, d: today, w: addDays(today, 7) });
+      out.my_followups = mf.n; out.my_followups_overdue = mf.overdue;
       out.results_waiting = (await t.get(`SELECT count(*)::int AS n FROM clinic_order o JOIN visit v ON v.visit_id = o.visit_id
-                                          WHERE v.clinic_id = @c AND o.type_code <> 'operation' AND NOT EXISTS (SELECT 1 FROM order_result r WHERE r.order_id = o.order_id)`, { c })).n;
+                                          WHERE v.clinic_id = @c AND v.doctor_id = @doc AND o.type_code <> 'operation' AND NOT EXISTS (SELECT 1 FROM order_result r WHERE r.order_id = o.order_id)`, { c, doc: req.user.doctor_id })).n;
       out.urgent_waiting = (await t.get(`SELECT count(*)::int AS n FROM clinic_order o JOIN visit v ON v.visit_id = o.visit_id
-                                         WHERE v.clinic_id = @c AND o.urgent AND NOT EXISTS (SELECT 1 FROM order_result r WHERE r.order_id = o.order_id)`, { c })).n;
+                                         WHERE v.clinic_id = @c AND v.doctor_id = @doc AND o.urgent AND NOT EXISTS (SELECT 1 FROM order_result r WHERE r.order_id = o.order_id)`, { c, doc: req.user.doctor_id })).n;
     } else {
       out.desk_orders_waiting = (await t.get('SELECT count(*) FILTER (WHERE NOT has_result)::int AS n FROM maak_desk_orders()')).n;
     }
     return out;
   });
 
+  // Reports and takings are the clinic administrator's (round four §2). The flag is read from the
+  // database for the signed-in account, never taken from the browser.
+  async function adminOnly(t) {
+    if (!(await t.get('SELECT maak_is_clinic_admin() AS a')).a) {
+      throw new HttpError(403, 'Only the clinic’s administrator can see this', { code: 'clinic_admin', ar: 'يراها مسؤول العيادة فقط' });
+    }
+  }
   const range = (req, back) => {
     const to = isDate(str(req.query.to)) ? str(req.query.to) : ymd();
     const from = isDate(str(req.query.from)) ? str(req.query.from) : addDays(to, -back);
@@ -289,7 +299,8 @@ module.exports = function register(ctx) {
     return { from, to };
   };
 
-  route('get', '/api/clinic/reports/takings', ['doctor'], 'Fees taken per day between ?from and ?to (default: last 30 days), first visits and follow-ups separately.', async (req, t) => {
+  route('get', '/api/clinic/reports/takings', STAFF_ROLES, 'Fees taken per day between ?from and ?to (default: last 30 days), first visits and follow-ups separately.', async (req, t) => {
+    await adminOnly(t);
     const { from, to } = range(req, 29);
     const days = await t.all(`
       SELECT to_char(paid_at AT TIME ZONE 'Africa/Cairo', 'YYYY-MM-DD') AS day, count(*)::int AS n,
@@ -301,7 +312,8 @@ module.exports = function register(ctx) {
     return { from, to, days, total: days.reduce((s, d) => s + d.total, 0), visits: days.reduce((s, d) => s + d.n, 0), unpaid };
   });
 
-  route('get', '/api/clinic/reports/seen', ['doctor'], 'Patients seen (finalised consultations) between ?from and ?to (default: the last 7 days), per doctor.', async (req, t) => {
+  route('get', '/api/clinic/reports/seen', STAFF_ROLES, 'Patients seen (finalised consultations) between ?from and ?to (default: the last 7 days), per doctor.', async (req, t) => {
+    await adminOnly(t);
     const { from, to } = range(req, 6);
     const rows = await t.all(`
       SELECT v.visit_id, v.visit_date, v.patient_id, p.name AS patient_name, p.name_ar AS patient_name_ar, p.mrn, d.name AS doctor_name, vc.diagnosis
@@ -312,7 +324,8 @@ module.exports = function register(ctx) {
     return { from, to, visits: rows, patients: new Set(rows.map((r) => r.patient_id)).size, by_doctor: byDoctor };
   });
 
-  route('get', '/api/clinic/reports/missed', ['doctor'], 'Missed follow-ups: overdue and not rebooked, declined, and appointments marked no-show in the last 60 days.', async (req, t) => {
+  route('get', '/api/clinic/reports/missed', STAFF_ROLES, 'Missed follow-ups: overdue and not rebooked, declined, and appointments marked no-show in the last 60 days.', async (req, t) => {
+    await adminOnly(t);
     const c = req.user.clinic_id, today = ymd();
     const followUps = await t.all(`
       SELECT f.follow_up_id, f.due_date, f.reason, f.status, f.outcome_note, p.patient_id, p.name AS patient_name, p.name_ar AS patient_name_ar, p.phone, d.name AS doctor_name
@@ -353,36 +366,6 @@ module.exports = function register(ctx) {
   });
 
   // ================================================================ scheduling extras (US-1.4, US-1.5)
-  route('get', '/api/clinic/blocks', STAFF_ROLES, 'Blocked time of my clinic’s doctors from ?from (default today) for ?days (default 7).', async (req, t) => {
-    const from = isDate(str(req.query.from)) ? str(req.query.from) : ymd();
-    const days = Math.min(31, Math.max(1, Number(req.query.days) || 7));
-    return t.all(`SELECT b.*, d.name AS doctor_name, d.name_ar AS doctor_name_ar FROM doctor_block b JOIN doctor d ON d.doctor_id = b.doctor_id
-                  WHERE b.clinic_id = @c AND b.ends_at > @f AND b.starts_at < @t ORDER BY b.starts_at`,
-    { c: req.user.clinic_id, f: `${from} 00:00`, t: `${addDays(from, days)} 00:00` });
-  });
-
-  route('post', '/api/clinic/blocks', STAFF_ROLES, 'Block a doctor’s time (leave, conference): {doctor_id, starts_at, ends_at, reason}. Refused if it covers booked patients.', async (req, t) => {
-    const b = req.body || {};
-    const doctor = await doctorOf(t, req.user.clinic_id, b.doctor_id);
-    const s = str(b.starts_at, 16), e = str(b.ends_at, 16);
-    const re = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
-    if (!re.test(s) || !re.test(e) || e <= s) throw bad('Choose a start and an end time (end after start)', 'اختر وقت البداية والنهاية (النهاية بعد البداية)');
-    const clash = await t.all(`SELECT a.starts_at, p.name FROM appointment a JOIN patient p ON p.patient_id = a.patient_id
-                               WHERE a.doctor_id = @d AND a.status IN ('booked', 'checked_in') AND a.starts_at >= @s AND a.starts_at < @e ORDER BY a.starts_at`,
-    { d: doctor.doctor_id, s, e });
-    if (clash.length) {
-      throw new HttpError(409, `${clash.length} patient(s) are booked in that time (first: ${clash[0].name} at ${clash[0].starts_at.slice(11)}). Move them first.`,
-        { code: 'taken', ar: `يوجد ${clash.length} مريض محجوز في هذا الوقت. انقلهم أولًا.` });
-    }
-    return created(await t.get(`INSERT INTO doctor_block (doctor_id, clinic_id, starts_at, ends_at, reason, created_by) VALUES (@d, @c, @s, @e, @r, @u) RETURNING *`,
-      { d: doctor.doctor_id, c: req.user.clinic_id, s, e, r: opt(b.reason, 200), u: req.user.user_id }));
-  });
-
-  route('delete', '/api/clinic/blocks/:id', STAFF_ROLES, 'Remove blocked time.', async (req, t) => {
-    const r = await t.run('DELETE FROM doctor_block WHERE block_id = @b', { b: id(req.params.id) });
-    if (!r.changes) throw notFound('Blocked time not found', 'الوقت المحجوب غير موجود');
-  });
-
   route('get', '/api/clinic/appointments/:id/changes', STAFF_ROLES, 'How this appointment was moved: from, to, why, by whom.', async (req, t) =>
     t.all(`SELECT ch.*, ${tsLocal('ch.changed_at')} AS changed_local, maak_staff_name(ch.changed_by) AS changed_by_name,
                   fd.name AS from_doctor, td.name AS to_doctor
@@ -390,27 +373,49 @@ module.exports = function register(ctx) {
            WHERE ch.appointment_id = @a ORDER BY ch.changed_at DESC`, { a: id(req.params.id) }));
 
   // ================================================================ the clinic manages itself (US-7.4, US-9.1, US-9.2)
-  route('get', '/api/clinic/settings', STAFF_ROLES, 'My clinic: specialty, fees, whether I own its account, and (for the owner) its staff.', async (req, t) => {
-    const c = await t.get('SELECT clinic_id, name, name_ar, specialty_id, fee_first, fee_follow_up FROM clinic WHERE clinic_id = @c', { c: req.user.clinic_id });
-    const owner = (await t.get('SELECT maak_is_owner() AS o')).o;
+  route('get', '/api/clinic/settings', STAFF_ROLES, 'My clinic: profile, working hours, specialty, fees, whether I am its administrator, and (for the administrator) its staff.', async (req, t) => {
+    const c = await t.get(`SELECT clinic_id, name, name_ar, area, address, phone, facility_type, opens_at, closes_at, specialty_id, fee_first, fee_follow_up
+                           FROM clinic WHERE clinic_id = @c`, { c: req.user.clinic_id });
+    const admin = (await t.get('SELECT maak_is_clinic_admin() AS a')).a;
     const me = req.user.doctor_id ? await t.get('SELECT specialty_id, syndicate_no FROM doctor WHERE doctor_id = @d', { d: req.user.doctor_id }) : null;
-    return { clinic: c, owner, me, staff: owner ? await t.all('SELECT * FROM maak_clinic_staff()') : [] };
+    return { clinic: c, admin, owner: admin, me, staff: admin ? await t.all('SELECT * FROM maak_clinic_staff()') : [] };
   });
 
-  route('put', '/api/clinic/settings', ['doctor'], 'Clinic owner: set the clinic’s specialty and its fees (first visit كشف, follow-up إعادة).', async (req, t) => {
+  const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+  route('put', '/api/clinic/profile', STAFF_ROLES, 'Clinic administrator: the clinic profile {name, name_ar, area, address, phone, specialty_id, opens_at, closes_at}.', async (req, t) => {
     const b = req.body || {};
-    const sid = id(b.specialty_id) || null;
+    const name = str(b.name, 160);
+    if (name.length < 3) throw bad('Enter the clinic’s name', 'أدخل اسم العيادة');
+    const opens = str(b.opens_at, 5) || null, closes = str(b.closes_at, 5) || null;
+    if ((opens && !HHMM.test(opens)) || (closes && !HHMM.test(closes))) throw bad('Use a time like 09:00', 'اكتب الوقت بصيغة 09:00');
+    if (opens && closes && opens >= closes) throw bad('The clinic must close after it opens', 'يجب أن يكون وقت الإغلاق بعد وقت الفتح');
+    const r = (await t.get('SELECT maak_set_clinic_profile(@n, @na, @area, @addr, @ph, @o, @c) AS r',
+      { n: name, na: opt(b.name_ar, 160), area: opt(b.area, 160), addr: opt(b.address, 300), ph: opt(b.phone, 40), o: opens, c: closes })).r;
+    if (r !== 'ok') throw new HttpError(403, 'Only the clinic’s administrator can change this', { code: 'clinic_admin', ar: 'يغيّر هذا مسؤول العيادة فقط' });
+    const cur = await t.get('SELECT fee_first, fee_follow_up FROM clinic WHERE clinic_id = @c', { c: req.user.clinic_id });
+    await t.get('SELECT maak_set_clinic(@s, @f1, @f2) AS r', { s: id(b.specialty_id) || null, f1: cur.fee_first, f2: cur.fee_follow_up });
+  });
+
+  route('post', '/api/clinic/staff/:id/active', STAFF_ROLES, 'Clinic administrator: deactivate ({active:false}) or reactivate a colleague’s login. Their sessions end at once.', async (req, t) => {
+    const r = (await t.get('SELECT maak_set_staff_active(@u, @a) AS r', { u: id(req.params.id), a: (req.body || {}).active === true })).r;
+    if (r === 'forbidden') throw new HttpError(403, 'Only the clinic’s administrator can do this, and not for their own login', { code: 'clinic_admin', ar: 'لمسؤول العيادة فقط، وليس لحسابه هو' });
+    if (r !== 'ok') throw notFound('Colleague not found', 'الزميل غير موجود');
+  });
+
+  route('put', '/api/clinic/settings', STAFF_ROLES, 'Clinic administrator: set the fees (first visit كشف, follow-up إعادة), and the specialty if given.', async (req, t) => {
+    const b = req.body || {};
+    const sid = b.specialty_id === undefined ? (await t.get('SELECT specialty_id FROM clinic WHERE clinic_id = @c', { c: req.user.clinic_id })).specialty_id : (id(b.specialty_id) || null);
     const f1 = b.fee_first === '' || b.fee_first == null ? null : money(b.fee_first);
     const f2 = b.fee_follow_up === '' || b.fee_follow_up == null ? null : money(b.fee_follow_up);
     const r = (await t.get('SELECT maak_set_clinic(@s, @f1, @f2) AS r', { s: sid, f1, f2 })).r;
-    if (r !== 'ok') throw new HttpError(403, 'Only the clinic’s owner can change this', { code: 'owner', ar: 'يغيّر هذا مالك حساب العيادة فقط' });
+    if (r !== 'ok') throw new HttpError(403, 'Only the clinic’s administrator can change this', { code: 'clinic_admin', ar: 'يغيّر هذا مسؤول العيادة فقط' });
   });
 
   route('put', '/api/clinic/me/specialty', ['doctor'], 'Set my own specialty from the controlled list.', async (req, t) => {
     await t.get('SELECT maak_set_my_specialty(@s) AS r', { s: id((req.body || {}).specialty_id) || null });
   });
 
-  route('post', '/api/clinic/staff', ['doctor'], 'Clinic owner: add a doctor or front-desk login {role, name, email, specialty_id, syndicate_no}. The password is shown once.', async (req, t) => {
+  route('post', '/api/clinic/staff', STAFF_ROLES, 'Clinic administrator: add a doctor or front-desk login {role, name, email, specialty_id, syndicate_no}. The password is shown once.', async (req, t) => {
     const b = req.body || {};
     const email = str(b.email, 160).toLowerCase();
     if (!auth.EMAIL.test(email)) throw bad('Enter a valid email address', 'أدخل بريدًا إلكترونيًا صحيحًا');
@@ -419,16 +424,16 @@ module.exports = function register(ctx) {
     const password = auth.newPassword();
     const r = (await t.get('SELECT maak_add_staff(@r, @n, @na, @e, @h, @s, @syn) AS r',
       { r: str(b.role), n: name, na: opt(b.name_ar, 120), e: email, h: auth.hashPassword(password), s: id(b.specialty_id) || null, syn: opt(b.syndicate_no, 60) })).r;
-    const err = { forbidden: [403, 'Only the clinic’s owner can add staff', 'يضيف الموظفين مالك حساب العيادة فقط'], bad_role: [400, 'Choose doctor or front desk', 'اختر طبيب أو استقبال'],
+    const err = { forbidden: [403, 'Only the clinic’s administrator can add staff', 'يضيف الموظفين مسؤول العيادة فقط'], bad_role: [400, 'Choose doctor or front desk', 'اختر طبيب أو استقبال'],
       email_taken: [409, 'This email already has an account', 'هذا البريد له حساب بالفعل'], missing_syndicate: [400, 'A doctor needs a Medical Syndicate number', 'الطبيب يحتاج رقم عضوية النقابة'] }[r];
     if (err) throw new HttpError(err[0], err[1], { code: r, ar: err[2] });
     return created({ login: { email, password, role: b.role, name } });
   });
 
-  route('post', '/api/clinic/staff/:id/password', ['doctor'], 'Clinic owner: give a colleague a new password (shown once; their sessions end).', async (req, t) => {
+  route('post', '/api/clinic/staff/:id/password', STAFF_ROLES, 'Clinic administrator: give a colleague a new password (shown once; their sessions end).', async (req, t) => {
     const password = auth.newPassword();
     const r = (await t.get('SELECT maak_reset_staff_password(@u, @h) AS r', { u: id(req.params.id), h: auth.hashPassword(password) })).r;
-    if (r === 'forbidden') throw new HttpError(403, 'Only the clinic’s owner can do this, and not for their own account', { code: 'owner', ar: 'لمالك الحساب فقط، وليس لحسابه هو' });
+    if (r === 'forbidden') throw new HttpError(403, 'Only the clinic’s administrator can do this, and not for their own login', { code: 'clinic_admin', ar: 'لمسؤول العيادة فقط، وليس لحسابه هو' });
     if (r !== 'ok') throw notFound('Colleague not found', 'الزميل غير موجود');
     return { password };
   });
@@ -459,8 +464,8 @@ module.exports = function register(ctx) {
     if (!auth.EMAIL.test(email)) throw bad('Enter your email address', 'أدخل بريدك الإلكتروني');
     const out = { ok: true, emailed: false, minutes: RESET_MINUTES };
     await d.tx(async (t) => {
-      const u = await t.get(`SELECT user_id, role FROM user_account WHERE email = @e`, { e: email });
-      if (!u || ['admin', 'examiner'].includes(u.role)) return;
+      const u = await t.get(`SELECT user_id, role, deactivated_at FROM user_account WHERE email = @e`, { e: email });
+      if (!u || ['admin', 'examiner'].includes(u.role) || u.deactivated_at) return;
       const recent = (await t.get(`SELECT count(*)::int AS n FROM password_reset WHERE user_id = @u AND requested_at > now() - interval '1 hour'`, { u: u.user_id })).n;
       if (recent >= 5) return;
       const token = crypto.randomBytes(32).toString('base64url');

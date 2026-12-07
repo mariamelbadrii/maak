@@ -306,6 +306,13 @@ async function viewShare() {
 
     <section aria-labelledby="cl-h">
       <h2 id="cl-h" class="section-title">${icon.shield} ${t('p.clinics.h')}</h2>
+      ${a.home && !a.home.revoked_at && !a.clinics.some((c) => c.clinic_id === a.home.clinic_id) ? html`<article class="card home-clinic">
+        <div class="row"><div style="flex:1"><b>${pick(a.home.clinic_name, a.home.clinic_name_ar)}</b> ${tag('active', t('p.home.tag'))}
+          <div class="small muted">${place(a.home) || ''}</div>
+          <p class="small" style="margin-top:.3rem">${t('p.home.sees')}</p></div>
+        <button type="button" class="btn danger" data-revoke="${a.home.clinic_id}" data-home="1" data-name="${pick(a.home.clinic_name, a.home.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(a.home.clinic_name, a.home.clinic_name_ar)}</span></button></div>
+      </article>` : ''}
+      ${a.home && a.home.revoked_at ? html`<p class="card small muted">${icon.lock} ${t('p.home.revoked', { clinic: pick(a.home.clinic_name, a.home.clinic_name_ar), date: fmtStamp(a.home.revoked_at) })}</p>` : ''}
       ${a.clinics.length ? a.clinics.map((c) => html`<article class="card">
         <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${place(c) ? `${place(c)} · ` : ''}${t('p.since', { date: fmtStamp(c.granted_at) })}</div>
           <div class="small">${c.scope && c.scope.length ? t('p.scope.part', { list: c.scope.map((x) => t(`scope.${x}`)).join('، ') }) : t('p.scope.all')}</div></div>
@@ -342,7 +349,7 @@ async function viewShare() {
   $$('[data-reject]').forEach((b) => { b.onclick = () => decide(b.dataset.reject, false, a); });
   $$('[data-revoke]').forEach((b) => {
     b.onclick = async () => {
-      const ok = await confirmDialog({ title: t('p.revoke.h', { clinic: b.dataset.name }), text: t('p.revoke.text'), ok: t('p.revoke'), danger: true });
+      const ok = await confirmDialog({ title: t('p.revoke.h', { clinic: b.dataset.name }), text: t(b.dataset.home ? 'p.home.revoke.text' : 'p.revoke.text'), ok: t('p.revoke'), danger: true });
       if (!ok) return;
       try { await api('POST', `/api/me/access/${b.dataset.revoke}/revoke`); toast(t('p.revoked', { clinic: b.dataset.name })); viewShare(); } catch (e) { toast(e.message); }
     };

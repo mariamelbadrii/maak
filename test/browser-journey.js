@@ -10,6 +10,8 @@ const S = `${process.env.SHOTS || require('os').tmpdir()}/maak-`;
 const PW = 'Maak#2026'; const EM = `laila.${Date.now()}@patient.example`;
 const report = [];
 async function axe(page, name) {
+  // A toast fading out is measured at its half-faded colour; wait until it has gone.
+  await page.waitForFunction(() => !document.querySelector('.toast.show'), null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(250);
   await page.addScriptTag({ content: AXE });
   const r = await page.evaluate(async () => (await axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] })).violations.map((v) => `${v.id} (${v.impact}) x${v.nodes.length}: ${v.nodes[0].target.join(' ')} — ${v.nodes[0].failureSummary.split('\n')[1] || ''}`));
   report.push([name, r]);
@@ -104,7 +106,7 @@ async function axe(page, name) {
   // patient approves (poll picks it up)
   await pp.waitForSelector('[data-approve]', { timeout: 15000 });
   await pp.screenshot({ path: S + '10-p-request.png', fullPage: true });
-  await pp.click('[data-approve]'); await pp.waitForSelector('#dlg-ok'); await pp.click('#dlg-ok'); await pp.waitForSelector('[data-revoke]');
+  await pp.click('[data-approve]'); await pp.waitForSelector('#dlg-ok'); await pp.click('#dlg-ok'); await pp.waitForSelector('[data-revoke]:not([data-home])');
   // Hesham opens record
   await sp.goto(B + `/clinic/#/patient/${pid}`); await sp.waitForSelector('#hist-h');
   const shText = await sp.textContent('#main');
@@ -116,7 +118,7 @@ async function axe(page, name) {
   await sp.screenshot({ path: S + '12-shams-shared-ar.png', fullPage: true });
   await axe(sp, 'clinic shared record (Arabic RTL)');
   // revoke
-  await pp.click('[data-revoke]'); await pp.waitForSelector('#dlg-ok'); await pp.click('#dlg-ok'); await pp.waitForTimeout(800);
+  await pp.click('[data-revoke]:not([data-home])'); await pp.waitForSelector('#dlg-ok'); await pp.click('#dlg-ok'); await pp.waitForTimeout(800);
   await pp.click('#pmenu > summary'); await pp.click('#lang'); await pp.waitForTimeout(400);
   await pp.screenshot({ path: S + '13-p-share-ar.png', fullPage: true });
   await sp.waitForSelector('#main .msg.error', { timeout: 15000 });

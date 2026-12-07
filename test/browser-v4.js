@@ -13,6 +13,8 @@ const report = [];
 const errors = [];
 const check = (ok, what) => { if (!ok) errors.push(what); };
 async function axe(page, name) {
+  // A toast fading out is measured at its half-faded colour; wait until it has gone.
+  await page.waitForFunction(() => !document.querySelector('.toast.show'), null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(250);
   await page.addScriptTag({ content: AXE });
   const r = await page.evaluate(async () => (await axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] })).violations.map((v) => `${v.id} (${v.impact}) x${v.nodes.length}: ${v.nodes[0].target.join(' ')} — ${v.nodes[0].failureSummary.split('\n')[1] || ''}`));
   report.push([name, r]);
@@ -77,11 +79,11 @@ function watch(page, who) {
   await ap.selectOption('#spec', { label: 'Cardiology' }); await ap.waitForTimeout(500);
   check((await ap.textContent('#view')).includes('Shams'), 'clinics by specialty: Shams missing under cardiology');
   await axe(ap, 'patient find a clinic');
-  await ap.click('[data-tab=share]'); await ap.waitForSelector('[data-revoke]');
+  await ap.click('[data-tab=share]'); await ap.waitForSelector('[data-revoke]:not([data-home])');
   await ap.click('.scope-f >> xpath=..//summary'); await ap.waitForTimeout(200);
   await ap.screenshot({ path: S + '06-p-share-scope.png', fullPage: true });
   await axe(ap, 'patient share with scope');
-  await ap.click('[data-revoke]'); await ap.waitForSelector('#dlg-ok'); await ap.click('#dlg-ok'); await ap.waitForTimeout(800);
+  await ap.click('[data-revoke]:not([data-home])'); await ap.waitForSelector('#dlg-ok'); await ap.click('#dlg-ok'); await ap.waitForTimeout(800);
   await hp.reload(); await hp.waitForSelector('#hist-h'); await hp.waitForTimeout(800);
   const after = await hp.textContent('#main');
   check(!after.includes('Complete blood count') && !after.includes('CBC'), 'after revoke Shams still sees Nile’s CBC');
@@ -94,7 +96,7 @@ function watch(page, who) {
   await hp.goto(B + '/clinic/#/access'); await hp.waitForSelector('#code');
   await hp.fill('#code', code); await hp.click('#codef button[type=submit]'); await hp.waitForSelector('#code-out .msg.ok');
   await ap.waitForSelector('[data-approve]', { timeout: 15000 });
-  await ap.click('[data-approve]'); await ap.waitForSelector('#dlg-ok'); await ap.click('#dlg-ok'); await ap.waitForSelector('[data-revoke]');
+  await ap.click('[data-approve]'); await ap.waitForSelector('#dlg-ok'); await ap.click('#dlg-ok'); await ap.waitForSelector('[data-revoke]:not([data-home])');
   await hp.goto(B + '/clinic/#/patient/1'); await hp.waitForSelector('#hist-h'); await hp.waitForTimeout(1200);
   const back = await hp.textContent('#main');
   check(back.includes('Complete blood count') || back.includes('CBC'), 'after re-approval Shams does not see the CBC again');
@@ -123,8 +125,14 @@ function watch(page, who) {
   await np.goto(B + '/clinic/#/fees?date=' + (await np.evaluate(() => { const d = new Date(); return d.toISOString().slice(0, 10); })));
   await np.waitForSelector('#main h1');
   await np.screenshot({ path: S + '09-fees.png', fullPage: true });
-  await np.goto(B + '/clinic/#/blocks'); await np.waitForSelector('#blkf');
-  await axe(np, 'blocked time');
+  await np.goto(B + '/clinic/#/checkin'); await np.waitForSelector('#ci-exp');
+  await axe(np, 'check-in and walk-ins');
+  // Round four §3: the front desk's menu offers nothing the database would refuse it.
+  const deskNav = await np.$$eval('.side a[data-nav]', (as) => as.map((a) => a.dataset.nav));
+  for (const no of ['consultations', 'reports', 'staff', 'blocks', 'settings']) check(!deskNav.includes(no), `front desk menu offers ${no}`);
+  check(!(await np.$('.nav-admin')), 'front desk sees the clinic administration section');
+  await np.goto(B + '/clinic/#/consultations'); await np.waitForTimeout(400);
+  check(np.url().endsWith('#/home'), 'front desk reached the consultations screen');
 
   // ---------------------------------------------------------------- Dr Mona: consultation with template, vitals, an order; file result + photo; reports; settings
   const mc = await browser.newContext(desk);
@@ -145,9 +153,19 @@ function watch(page, who) {
   check((await imagesLoaded(mp)) >= 1, 'doctor upload did not show');
   await mp.screenshot({ path: S + '11-result-photo.png', fullPage: true });
   for (const tab of ['takings', 'seen', 'missed']) { await mp.goto(B + `/clinic/#/reports?tab=${tab}`); await mp.waitForSelector('.stat-grid, .card'); await axe(mp, `report ${tab}`); }
-  await mp.goto(B + '/clinic/#/settings'); await mp.waitForSelector('#csf');
-  await axe(mp, 'clinic settings and staff (owner)');
-  await mp.screenshot({ path: S + '12-settings.png', fullPage: true });
+  // Mona is a doctor and the clinic administrator: two menus, visibly separate.
+  check(!!(await mp.$('.nav-admin')), 'clinic administrator has no administration section');
+  await mp.goto(B + '/clinic/#/staff'); await mp.waitForSelector('#st-add');
+  await axe(mp, 'staff (clinic administrator)');
+  await mp.screenshot({ path: S + '12-staff.png', fullPage: true });
+  await mp.goto(B + '/clinic/#/fees-setup'); await mp.waitForSelector('#csf');
+  await axe(mp, 'fees setup');
+  await mp.goto(B + '/clinic/#/clinic'); await mp.waitForSelector('#cpf');
+  await axe(mp, 'clinic profile');
+  await mp.goto(B + '/clinic/#/consultations'); await mp.waitForSelector('#dr-h');
+  await axe(mp, 'consultations (doctor)');
+  await mp.goto(B + '/clinic/#/patients'); await mp.waitForSelector('#mine-h');
+  await axe(mp, 'my patients (doctor)');
   await mp.goto(B + '/clinic/#/results'); await mp.waitForSelector('#main h1');
   await axe(mp, 'doctor results tray');
   // Arabic + phone width on the clinic app

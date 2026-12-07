@@ -40,7 +40,7 @@ async function login(db, email, password) {
   if (!EMAIL.test(e) || !password) return null;
   const u = await db.get('SELECT * FROM user_account WHERE email = @e', { e });
   const ok = checkPassword(password, u ? u.password_hash : DUMMY); // same work whether or not the email exists
-  return u && ok ? u : null;
+  return u && ok && !u.deactivated_at ? u : null; // a deactivated login cannot sign in
 }
 
 async function createSession(db, userId) {
@@ -55,7 +55,7 @@ async function userForToken(db, token) {
   return (await db.get(`
     SELECT u.user_id, u.email, u.role, u.display_name, u.clinic_id, u.doctor_id, u.patient_id
     FROM user_session s JOIN user_account u ON u.user_id = s.user_id
-    WHERE s.token_hash = @h AND s.expires_at > now()`, { h: sha(token) })) || null;
+    WHERE s.token_hash = @h AND s.expires_at > now() AND u.deactivated_at IS NULL`, { h: sha(token) })) || null;
 }
 
 async function endSession(db, token) {

@@ -11,12 +11,29 @@ useSession('clinic');
 let ME = null;          // { user, clinic: {…, doctors}, lists }
 const main = () => $('#main');
 const isDoctor = () => ME && ME.user.role === 'doctor';
+// Clinic administrator: a flag beside the role (round four §2), read from the server's /api/auth/me.
+const isAdmin = () => !!(ME && ME.clinic_admin);
+
+// Three navigation sets (round four §3). Nothing appears for a role the database would refuse it.
+// Doctor: clinical. Front desk: administrative. Clinic administrator: business, as its own section.
+const NAV = {
+  doctor: [['home', 'grid', 'nav.home'], ['today', 'calendar', 'nav.today'], ['patients', 'users', 'nav.mypatients'],
+    ['consultations', 'stethoscope', 'nav.consults'], ['results', 'flask', 'nav.myresults'], ['followups', 'phone', 'nav.myfollowups'], ['access', 'key', 'nav.access']],
+  assistant: [['home', 'grid', 'nav.home'], ['today', 'calendar', 'nav.today'], ['patients', 'users', 'nav.patients'], ['checkin', 'walk', 'nav.checkin'],
+    ['fees', 'receipt', 'nav.fees.desk'], ['followups', 'phone', 'nav.calls'], ['access', 'key', 'nav.requests'], ['results', 'file', 'nav.paper']],
+  admin: [['staff', 'users', 'nav.staff'], ['fees-setup', 'money', 'nav.feesetup'], ['reports', 'chart', 'nav.reports.takings'], ['clinic', 'settings', 'nav.clinicprofile']],
+};
+const navLink = ([key, ic, label]) => html`<a href="#/${key}" data-nav="${key}">${icon[ic]}${t(label)}</a>`;
+// Screens every staff member may open whatever their menu: a patient's record, a consultation, notifications.
+const ALWAYS = ['patient', 'consult', 'visit', 'notifications', 'me', 'patients'];
+const allowedHere = (key) => ALWAYS.includes(key) || NAV[isDoctor() ? 'doctor' : 'assistant'].some((n) => n[0] === key)
+  || (isAdmin() && NAV.admin.some((n) => n[0] === key)) || (isAdmin() && key === 'fees');
 // The signed-in person's name in the current language: a doctor's Arabic name comes from the doctor row.
 const myName = () => {
   const doc = ME && ME.user.doctor_id ? ((ME.clinic && ME.clinic.doctors) || []).find((d) => d.doctor_id === ME.user.doctor_id) : null;
   return doc ? pick(doc.name, doc.name_ar) : ME.user.display_name;
 };
-more.init({ myName, main: () => $('#main'), me: () => ME, route: () => route(), setTitle: (s) => setTitle(s), isDoctor,
+more.init({ myName, isAdmin, main: () => $('#main'), me: () => ME, route: () => route(), setTitle: (s) => setTitle(s), isDoctor,
   reloadMe: async () => { ME = await api('GET', '/api/auth/me'); }, refreshBell });
 async function refreshBell() {
   try { const n = await api('GET', '/api/me/notifications'); const b = $('.bell'); if (b) b.outerHTML = bellButton(n.unread).s; } catch { /* ignore */ }
@@ -77,18 +94,12 @@ function showApp() {
         <div class="brand-block"><a class="brand" href="#/home"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a>
           <span class="role">${t(isDoctor() ? 'portal.doctor' : 'portal.desk')}</span></div>
         <div class="user-card"><span class="initials" aria-hidden="true">${ini}</span><div><b>${myName()}</b><span class="small">${spec}</span></div></div>
-        <nav aria-label="${t('nav.label')}">
-          <a href="#/home" data-nav="home">${icon.grid}${t('nav.home')}</a>
-          <a href="#/today" data-nav="today">${icon.calendar}${t('nav.today')}</a>
-          <a href="#/patients" data-nav="patients">${icon.users}${t('nav.patients')}</a>
-          <a href="#/results" data-nav="results">${icon.flask}${t('nav.results')}</a>
-          <a href="#/followups" data-nav="followups">${icon.phone}${t('nav.followups')}</a>
-          <a href="#/access" data-nav="access">${icon.key}${t('nav.access')}</a>
-          <a href="#/fees" data-nav="fees">${icon.money}${t('nav.fees')}</a>
-          ${isDoctor() ? html`<a href="#/reports" data-nav="reports">${icon.chart}${t('nav.reports')}</a>` : ''}
-          <a href="#/blocks" data-nav="blocks">${icon.ban}${t('nav.blocks')}</a>
-          <a href="#/settings" data-nav="settings">${icon.settings}${t('nav.settings')}</a>
+        <nav aria-label="${t(isDoctor() ? 'nav.label.doctor' : 'nav.label.desk')}">
+          ${NAV[isDoctor() ? 'doctor' : 'assistant'].map(navLink)}
         </nav>
+        ${isAdmin() ? html`<nav class="nav-admin" aria-labelledby="nav-admin-h"><p class="nav-sec" id="nav-admin-h">${icon.settings}${t('nav.admin')}</p>
+          ${NAV.admin.map(navLink)}
+        </nav>` : ''}
         <div class="side-foot"><button class="btn ghost" id="logout" type="button">${icon.logout}${t('signout')}</button></div>
       </aside>
       <div class="app-col">
@@ -101,6 +112,7 @@ function showApp() {
             <summary class="btn ghost" aria-label="${t('acct.menu')}"><span class="initials-sm" aria-hidden="true">${ini}</span><span class="account-name">${myName()}</span>${icon.down || ''}</summary>
             <div class="menu">
               <div class="who"><b>${myName()}</b><div class="small muted">${t(`role.${ME.user.role}`)} · ${spec}</div></div>
+              <a class="btn ghost" href="#/me">${icon.users}${t('set.me')}</a>
               <button class="btn ghost" id="chpw" type="button">${icon.key}${t('pw.change')}</button>
             </div>
           </details>
@@ -130,17 +142,23 @@ async function route() {
   const q = new URLSearchParams(qs || '');
   const parts = path.split('/');
   const section = { patient: 'patients', consult: 'patients', visit: 'patients' }[parts[0]] || parts[0];
-  $$('.side a').forEach((a) => (a.dataset.nav === section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  $$('.side a[data-nav]').forEach((a) => (a.dataset.nav === section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   const focusMain = current !== h;
   current = h;
   clearInterval(route.timer);
   try {
+    if (parts[0] === 'settings') { location.hash = isAdmin() ? '#/clinic' : '#/me'; return; } // the old "Clinic & staff" link
+    if (!allowedHere(parts[0])) { location.hash = '#/home'; return; }
     if (parts[0] === 'home') await more.viewDashboard();
-    else if (parts[0] === 'results') await more.viewResults();
+    else if (parts[0] === 'results') await more.viewResults(q);
+    else if (parts[0] === 'consultations') await more.viewConsultations(q);
+    else if (parts[0] === 'checkin') await viewCheckin();
     else if (parts[0] === 'fees') await more.viewFees(q);
     else if (parts[0] === 'reports') await more.viewReports(q);
-    else if (parts[0] === 'blocks') await more.viewBlocks();
-    else if (parts[0] === 'settings') await more.viewSettings();
+    else if (parts[0] === 'staff') await more.viewStaff();
+    else if (parts[0] === 'fees-setup') await more.viewFeesSetup();
+    else if (parts[0] === 'clinic') await more.viewClinicProfile();
+    else if (parts[0] === 'me') await more.viewMe();
     else if (parts[0] === 'notifications') { await more.viewNotifications(); refreshBell(); }
     else if (parts[0] === 'today') await viewToday(q.get('date') || ymd());
     else if (parts[0] === 'patients' && parts[1] === 'new') await viewRegister();
@@ -148,7 +166,7 @@ async function route() {
     else if (parts[0] === 'patient') await viewPatient(Number(parts[1]));
     else if (parts[0] === 'consult') await viewConsult({ patientId: Number(parts[1]), appointmentId: Number(q.get('appt')) || null });
     else if (parts[0] === 'visit') await viewConsult({ visitId: Number(parts[1]) });
-    else if (parts[0] === 'followups') await viewFollowups();
+    else if (parts[0] === 'followups') await viewFollowups(q);
     else if (parts[0] === 'access') await viewAccess();
     else { location.hash = '#/home'; return; }
   } catch (e) {
@@ -365,8 +383,9 @@ function bookDialog({ date = ymd(), walkIn = false, appointment = null, patient 
 
 // ================================================================ PATIENTS: search + register
 async function viewPatients(q) {
-  setTitle(t('nav.patients'));
-  main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.patients')}</h1><p class="sub">${t('sub.patients')}</p></div>
+  const title = t(isDoctor() ? 'nav.mypatients' : 'nav.patients');
+  setTitle(title);
+  main().innerHTML = html`<div class="page-head"><div><h1>${title}</h1><p class="sub">${t(isDoctor() ? 'sub.mypatients' : 'sub.patients')}</p></div>
     <div class="row"><span class="spacer"></span><a class="btn primary" href="#/patients/new">${icon.plus}${t('register.h')}</a></div></div>
     <form id="sf" role="search" class="row" style="max-width:44rem">
       <label for="sq" class="sr-only">${t('patients.search')}</label>
@@ -374,7 +393,18 @@ async function viewPatients(q) {
       <button class="btn" type="submit">${icon.search}${t('search')}</button>
     </form>
     <p class="hint" id="sq-hint">${t('patients.search.hint')}</p>
-    <div id="results" aria-live="polite" style="margin-top:1rem"></div>`.s;
+    <div id="results" aria-live="polite" style="margin-top:1rem"></div>
+    ${isDoctor() ? html`<section aria-labelledby="mine-h" id="mine" style="margin-top:var(--sp-5)"></section>` : ''}`.s;
+  if (isDoctor()) {
+    const mine = await api('GET', '/api/clinic/patients?mine=1');
+    $('#mine').innerHTML = html`<h2 id="mine-h" class="section-title">${t('pat.mine.h')} <span class="muted small">(${mine.length})</span></h2>
+      ${mine.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('pat.mine.h')}</caption>
+      <thead><tr><th scope="col">${t('patient')}</th><th scope="col">${t('mrn')}</th><th scope="col">${t('age')}</th><th scope="col">${t('last.seen')}</th><th scope="col">${t('next')}</th></tr></thead>
+      <tbody>${mine.map((p) => html`<tr><td><a href="#/patient/${p.patient_id}">${nameHtml(p.name, p.name_ar)}</a>${p.via_grant ? html` ${tag('shared', t('shared.access'), icon.share)}` : ''}</td>
+        <td class="ltr">${p.mrn}</td><td>${age(p.date_of_birth) ?? '—'}</td><td>${p.last_seen ? fmtDate(p.last_seen) : '—'}</td>
+        <td>${p.next_at ? `${fmtDate(p.next_at)} ${fmtTime(p.next_at)}` : '—'}</td></tr>`)}</tbody></table></div>`
+    : html`<div class="card empty">${t('pat.mine.none')}</div>`}`.s;
+  }
   const run = async (val) => {
     const list = val.trim().length >= 2 ? await api('GET', `/api/clinic/patients?q=${encodeURIComponent(val)}`) : null;
     $('#results').innerHTML = !list ? '' : list.length ? html`<p class="small muted">${t('results.n', { n: list.length })}</p><div class="table-wrap"><table class="data">
@@ -463,6 +493,11 @@ function showPassword(patient, login) {
 }
 
 // ================================================================ PATIENT RECORD (the EMR)
+// The patient withdrew this (home) clinic's access to their profile: say so instead of "not recorded".
+const profileWithheld = (r) => !r.profile && !!r.patient.home_access_revoked_at && r.patient.home_clinic_id === ME.clinic.clinic_id;
+const profileBanner = (r, prof) => (profileWithheld(r)
+  ? html`<div class="msg neutral" role="note">${icon.lock}<div><b>${t('withheld.h')}</b> ${t('withheld.text')}</div></div>` : allergyBanner(prof));
+
 async function viewPatient(id) {
   const r = await api('GET', `/api/clinic/patients/${id}`);
   const p = r.patient;
@@ -484,7 +519,7 @@ async function viewPatient(id) {
       </div>
     </div>
     ${shared ? msg('info', t('shared.explain')) : ''}
-    ${allergyBanner(prof)}
+    ${profileBanner(r, prof)}
 
     <div class="record-grid">
       <section aria-labelledby="hist-h">
@@ -495,20 +530,20 @@ async function viewPatient(id) {
           ${ME.lists.order_types.map((o) => html`<label class="t-${typeKey(o.code)}"><input type="radio" name="hf" value="${o.code}"> ${typeIcon(o.code)}${pick(o.label, o.label_ar)}</label>`)}
         </div>` : ''}
         <div id="hist-body">${r.visits === null ? html`<div class="card desk-note" role="note">${typeMark('visit', icon.lock)}<div><b>${t('history.desk')}</b>
-          <p class="small muted" style="margin-top:.3rem">${t('history.desk.why')}</p><p class="small" style="margin-top:.3rem">${t('history.desk.can')} <a href="#/results">${t('nav.results')}</a></p></div></div>`
+          <p class="small muted" style="margin-top:.3rem">${t('history.desk.why')}</p><p class="small" style="margin-top:.3rem">${t('history.desk.can')} <a href="#/results">${t('nav.paper')}</a></p></div></div>`
     : r.visits.length ? r.visits.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}</div>
       </section>
       <aside aria-label="${t('patient.side')}">
         <section class="card" aria-labelledby="prof-h">
-          <div class="row"><h2 id="prof-h" style="flex:1">${t('profile.h')}</h2>${!shared ? html`<button class="btn small" type="button" id="prof-edit">${icon.edit}${t('edit')}</button>` : ''}</div>
-          <dl class="kv stacked">
+          <div class="row"><h2 id="prof-h" style="flex:1">${t('profile.h')}</h2>${!shared && !profileWithheld(r) ? html`<button class="btn small" type="button" id="prof-edit">${icon.edit}${t('edit')}</button>` : ''}</div>
+          ${profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('withheld.card')}</span></p>` : html`<dl class="kv stacked">
             <dt>${t('profile.allergies')}</dt><dd>${allergyText(prof)}</dd>
             ${prof.allergies_only || (!isDoctor()) ? '' : html`
             <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
             <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
             <dt>${t('profile.history')}</dt><dd>${prof.medical_history || t('none.recorded')}</dd>`}
-          </dl>
-          ${!isDoctor() ? html`<p class="small muted lock-note">${icon.lock}<span>${t('profile.desk.note')}</span></p>` : ''}
+          </dl>`}
+          ${!isDoctor() && !profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('profile.desk.note')}</span></p>` : ''}
           ${prof.updated_at ? html`<p class="small muted">${t('updated.by', { when: fmtStamp(prof.updated_at), who: prof.updated_by })}</p>` : ''}
         </section>
         <section class="card" aria-labelledby="ap-h">
@@ -640,7 +675,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
     <div class="page-head"><div><h1>${t('consult.h')}${v ? html` ${tag('draft', t('status.draft'), icon.edit)}` : ''}</h1>
       <p class="sub">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${myName()}</p></div>
       <a class="btn" href="#/patient/${p.patient_id}">${t('consult.back')}</a></div>
-    ${allergyBanner(prof)}
+    ${profileBanner(r, prof)}
     ${prof.current_medications ? html`<div class="msg neutral" role="note" style="margin-top:.6rem">${icon.pill}<div><b>${t('profile.meds')}:</b> ${prof.current_medications}</div></div>` : ''}
     <form id="cf" class="stack consult" novalidate style="margin-top:1rem">
       ${ex.template}
@@ -754,10 +789,36 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
 }
 
 // ================================================================ FOLLOW-UPS (front-desk work list)
-async function viewFollowups() {
-  setTitle(t('nav.followups'));
-  const r = await api('GET', '/api/clinic/followups');
-  main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.followups')}</h1><p class="sub">${t('sub.followups')}</p></div></div>
+// ================================================================ CHECK-IN and walk-ins (front desk, round four §3)
+async function viewCheckin() {
+  setTitle(t('nav.checkin'));
+  const qd = await api('GET', '/api/clinic/queue');
+  const row = (a, btn) => html`<li class="list-row">${typeMark(a.status === 'checked_in' ? 'img' : 'visit', a.status === 'checked_in' ? icon.walk : icon.clock)}
+    <span class="main"><a href="#/patient/${a.patient_id}"><b>${nameHtml(a.patient_name, a.patient_name_ar)}</b></a>
+      <div class="small muted">${a.status === 'checked_in' ? `${t('arrived')} ${fmtTime(a.checked_in_at)}` : fmtTime(a.starts_at)} · ${pick(a.doctor_name, a.doctor_name_ar)}${a.is_walk_in ? ` · ${t('walkin')}` : ''}</div></span>${btn}</li>`;
+  main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.checkin')}</h1><p class="sub">${t('sub.checkin')}</p></div>
+      <button class="btn primary" type="button" id="walkin">${icon.walk}${t('walkin.add')}</button></div>
+    <div class="dash-two" style="margin-top:0">
+      <section class="card" aria-labelledby="ci-exp"><h2 id="ci-exp">${t('queue.expected')} (${qd.expected.length})</h2>
+        ${qd.expected.length ? html`<ul class="plain att">${qd.expected.map((a) => row(a, html`<button type="button" class="btn small primary" data-checkin="${a.appointment_id}">${t('act.checkin')}<span class="sr-only"> — ${a.patient_name}</span></button>`))}</ul>`
+    : html`<p class="muted" style="margin-top:.5rem">${t('queue.none')}</p>`}</section>
+      <section class="card" aria-labelledby="ci-wait"><h2 id="ci-wait">${t('queue.waiting')} (${qd.waiting.length})</h2>
+        ${qd.waiting.length ? html`<ol class="plain att">${qd.waiting.map((a) => row(a, ''))}</ol>` : html`<p class="muted" style="margin-top:.5rem">${t('queue.none')}</p>`}</section>
+    </div>`.s;
+  $('#walkin').onclick = () => bookDialog({ walkIn: true });
+  $$('[data-checkin]').forEach((b) => { b.onclick = async () => {
+    const a = qd.expected.find((x) => x.appointment_id === Number(b.dataset.checkin));
+    try { await api('POST', `/api/clinic/appointments/${a.appointment_id}/status`, { action: 'check_in' }); toast(t('done.check_in', { name: pick(a.patient_name, a.patient_name_ar) })); route(); } catch (e) { toast(e.message); }
+  }; });
+  route.timer = setInterval(() => { if (!$('#dlg').open && document.visibilityState === 'visible' && !main().contains(document.activeElement)) viewCheckin().catch(() => {}); }, 30000);
+}
+
+async function viewFollowups(q = new URLSearchParams()) {
+  const mine = isDoctor() && q.get('all') !== '1';
+  const title = t(isDoctor() ? 'nav.myfollowups' : 'nav.calls');
+  setTitle(title);
+  const r = await api('GET', `/api/clinic/followups${mine ? '?mine=1' : ''}`);
+  main().innerHTML = html`<div class="page-head"><div><h1>${title}</h1><p class="sub">${t('sub.followups')}</p></div>${isDoctor() ? more.mineToggle('#/followups', !mine) : ''}</div>
     <p class="muted">${t('fu.lead', { end: fmtDate(r.week_end) })}</p>
     ${r.items.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
       <thead><tr><th scope="col">${t('fu.due')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('phone')}</th><th scope="col">${t('doctor')} / ${t('reason')}</th><th scope="col">${t('fu.last')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
