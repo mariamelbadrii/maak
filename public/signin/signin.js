@@ -1,6 +1,6 @@
 // One sign-in page for everyone. "Sign in as" picks Patient, Front desk or Doctor;
 // the server checks that the account really has that role, then the right app opens.
-import { t, lang, setLang, api, useSession, session, html, raw, $, $$, formData, showError, nameHtml, icon, demoAccounts, openDialog } from '/shared.js';
+import { t, lang, setLang, api, useSession, session, html, raw, $, $$, formData, showError, nameHtml, icon, demoAccounts, openDialog, msg } from '/shared.js';
 
 const ROLES = [
   { id: 'patient', icon: icon.users, app: 'patient', go: '/patient/' },
@@ -48,11 +48,7 @@ async function render(email = '') {
     };
   });
   $('#sf').onsubmit = submit;
-  $('#forgot').onclick = () => openDialog({
-    title: t('pw.forgot'),
-    body: html`<p>${t(role === 'patient' ? 'pw.forgot.patient' : 'pw.forgot.staff')}</p><p class="small muted">${t('pw.forgot.why')}</p>`,
-    foot: html`<button type="button" class="btn primary" data-close>${t('close')}</button>`,
-  });
+  $('#forgot').onclick = forgotDialog;
   if (!demo) demo = await demoAccounts();
   fillDemo();
 }
@@ -86,4 +82,30 @@ async function submit(ev) {
     if (e.code === 'wrong_role') $('#email').removeAttribute('aria-invalid');
     showError(err, e);
   }
+}
+
+// US-7.1: reset by email, without the front desk. There is no mail server in this demo, so the
+// one-time link is shown here, labelled plainly; in production it is emailed and never shown.
+function forgotDialog() {
+  const dlg = openDialog({
+    title: t('pw.forgot'),
+    body: html`<form id="fg" class="stack" novalidate>
+      <p>${t('rs.lead')}</p>
+      <div class="field"><label for="fg-e">${t('email')}</label><input id="fg-e" name="email" type="email" dir="ltr" autocomplete="username" required value="${$('#email').value}"></div>
+      <div id="fg-out" aria-live="polite"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('close')}</button><button type="submit" form="fg" class="btn primary" id="fg-go">${t('rs.send')}</button>`,
+  });
+  $('#fg', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const out = $('#fg-out', dlg);
+    try {
+      const r = await api('POST', '/api/auth/forgot', { email: $('#fg-e', dlg).value });
+      out.innerHTML = html`${msg('ok', t('rs.sent', { n: r.minutes }))}
+        ${r.demo_link ? html`<div class="msg warn" role="note" style="margin-top:.7rem">${icon.info}<div><b>${t('rs.demo.h')}</b><br>${t('rs.demo')}<br>
+          <a href="${r.demo_link}">${t('rs.open')}</a></div></div>` : ''}
+        <p class="small muted" style="margin-top:.5rem">${t('pw.forgot.staff')}</p>`.s;
+      $('#fg-go', dlg).hidden = true;
+      const a = $('a', out); if (a) a.focus();
+    } catch (e) { showError(out, e); }
+  };
 }

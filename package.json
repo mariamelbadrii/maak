@@ -8,7 +8,7 @@
     "start": "node server.js",
     "reset": "node seed.js",
     "test": "node --test test/access.test.js",
-    "test:browser": "node test/browser-journey.js"
+    "test:browser": "node test/browser-journey.js && node test/browser-v4.js"
   },
   "engines": {
     "node": ">=20"

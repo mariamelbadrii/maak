@@ -30,7 +30,7 @@
       $('#sheet').innerHTML = html`
         <header class="head">
           <div><h1>${pick(r.clinic.name, r.clinic.name_ar)}</h1><p>${r.clinic.area || ''}</p><p class="ltr">${r.clinic.phone || ''}</p></div>
-          <div style="text-align:end"><p><b>${pick(r.doctor.name, r.doctor.name_ar)}</b></p><p>${r.doctor.specialty || ''}</p></div>
+          <div style="text-align:end"><p><b>${pick(r.doctor.name, r.doctor.name_ar)}</b></p><p>${pick(r.doctor.specialty, r.doctor.specialty_ar) || ""}</p></div>
         </header>
         <div class="meta">
           <p><b>${t('patient')}:</b> ${pick(r.patient.name, r.patient.name_ar)}</p>
@@ -44,6 +44,10 @@
           <thead><tr><th scope="col">#</th><th scope="col">${t('rx.drug')}</th><th scope="col">${t('rx.dose')}</th><th scope="col">${t('rx.route')}</th><th scope="col">${t('rx.freq')}</th><th scope="col">${t('rx.duration')}</th><th scope="col">${t('rx.instr')}</th></tr></thead>
           <tbody>${r.prescriptions.map((x, i) => html`<tr><td>${i + 1}</td><td><b>${x.drug}</b></td><td>${x.dose || ''}</td><td>${x.route ? t(`route.${x.route}`) : ''}</td><td>${x.frequency || ''}</td><td>${x.duration || ''}</td><td>${x.instructions || ''}</td></tr>`)}</tbody></table>`
         : html`<p>${t('rx.none')}</p>`}
+        ${r.orders && r.orders.length ? html`<h2 style="margin-top:1.4rem;font-size:1.1rem">${t('ord.print.h')}</h2>
+          <table class="data"><caption class="sr-only">${t('ord.print.h')}</caption>
+          <thead><tr><th scope="col">${t('ord.type')}</th><th scope="col">${t('ord.name')}</th><th scope="col">${t('ord.instr')}</th></tr></thead>
+          <tbody>${r.orders.map((o) => html`<tr><td>${pick(o.type_label, o.type_label_ar)}</td><td><b>${o.name}</b>${o.body_site ? ` — ${o.body_site}` : ''}${o.urgent ? html` <b>(${t('ord.urgent')})</b>` : ''}</td><td>${o.instructions || ''}</td></tr>`)}</tbody></table>` : ''}
         ${r.follow_up_due ? html`<p style="margin-top:1.2rem"><b>${t('c.followup')}:</b> ${fmtLong(r.follow_up_due)}</p>` : ''}
         <div class="sign"><div>${t('print.signature')}</div><div>${t('print.stamp')}</div></div>
         <p class="small muted" style="margin-top:2rem">${t('print.footer')}</p>

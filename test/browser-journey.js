@@ -29,7 +29,9 @@ async function axe(page, name) {
   await axe(page, 'sign in as');
   await page.check('input[value=assistant]'); await page.fill('#email', 'nadia@nile-clinic.example'); await page.fill('#password', PW);
   await page.click('#go');
-  await page.waitForSelector('#sched-h');
+  await page.waitForSelector('.stat-grid');
+  await axe(page, 'clinic dashboard (desk)');
+  await page.goto(B + '/clinic/#/today'); await page.waitForSelector('#sched-h');
   await page.screenshot({ path: S + '1-today.png', fullPage: true });
   await axe(page, 'clinic today');
   await page.goto(B + '/clinic/#/patients/new'); await page.waitForSelector('#rf');
@@ -56,7 +58,7 @@ async function axe(page, name) {
   await page.click('#logout'); await page.waitForSelector('#sf');
   // --- Dr Mona: consult
   await page.check('input[value=doctor]'); await page.fill('#email', 'dr.mona@nile-clinic.example'); await page.fill('#password', PW);
-  await page.click('#go'); await page.waitForSelector('#sched-h');
+  await page.click('#go'); await page.waitForSelector('.stat-grid');
   await page.goto(B + `/clinic/#/consult/${pid}`); await page.waitForSelector('#cf');
   await page.fill('#c-complaint', 'Cough for a week'); await page.fill('#c-exam', 'Wheeze'); await page.fill('#c-dx', 'Acute bronchitis');
   await page.fill('#c-sum', 'Acute bronchitis. Inhaler 5 days.'); await page.fill('#c-priv', 'SECRET-PRIVATE-NOTE');
@@ -94,7 +96,7 @@ async function axe(page, name) {
   sp.on('pageerror', (e) => errors.push(`shams pageerror: ${e.message}`));
   await sp.goto(B + '/clinic/'); await sp.waitForSelector('#sf');
   await sp.check('input[value=doctor]'); await sp.fill('#email', 'dr.hesham@shams-cardio.example'); await sp.fill('#password', PW); await sp.click('#go');
-  await sp.waitForSelector('#sched-h');
+  await sp.waitForSelector('.stat-grid');
   await sp.goto(B + '/clinic/#/access'); await sp.waitForSelector('#code');
   await sp.fill('#code', code); await sp.click('#codef button[type=submit]'); await sp.waitForSelector('#code-out .msg.ok');
   await sp.screenshot({ path: S + '9-shams-requested.png', fullPage: true });

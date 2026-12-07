@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11685E">
+  <meta name="referrer" content="no-referrer">
+  <title>Set a new password — Ma'ak</title>
+  <link rel="icon" href="/patient/icons/icon-192.png">
+  <link rel="stylesheet" href="/shared.css">
+  <script type="module">
+    // The token is in the #fragment, so it never reaches a server log or a Referer header.
+    import { t, lang, setLang, api, html, $, formData, showError, msg, icon } from '/shared.js';
+    const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+    history.replaceState(null, '', location.pathname); // keep the token out of the address bar and history
+    render();
+    function render() {
+      document.title = `${t('rs.new.h')} — Ma'ak`;
+      $('#root').innerHTML = html`<main class="login-page"><div class="login-box card" aria-labelledby="rs-h">
+        <div class="row"><a class="brand" href="/"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a><span class="spacer"></span>
+          <button type="button" class="btn ghost lang-btn" id="lang" lang="${lang === 'ar' ? 'en' : 'ar'}">${icon.globe}${lang === 'ar' ? 'English' : 'العربية'}</button></div>
+        <h1 id="rs-h">${t('rs.new.h')}</h1>
+        ${token ? html`<form id="rf" class="stack" novalidate style="margin-top:1rem">
+          <div class="field"><label for="pw1">${t('pw.new')}</label><input id="pw1" name="password" type="password" autocomplete="new-password" dir="ltr" minlength="8" required aria-describedby="pw-h"><span class="hint small muted" id="pw-h">${t('pw.hint')}</span></div>
+          <div class="field"><label for="pw2">${t('pw.again')}</label><input id="pw2" name="again" type="password" autocomplete="new-password" dir="ltr" required></div>
+          <div id="rf-out" aria-live="polite"></div>
+          <button class="btn primary big block" type="submit">${t('pw.save')}</button></form>`
+        : msg('error', t('rs.notoken'))}
+        <p class="small" style="margin-top:1rem"><a href="/signin/">${t('rs.back')}</a></p>
+      </div></main>`.s;
+      $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); render(); };
+      if (!token) return;
+      $('#rf').onsubmit = async (ev) => {
+        ev.preventDefault();
+        const f = formData(ev.target);
+        const out = $('#rf-out');
+        if (f.password.length < 8) return showError(out, new Error(t('pw.hint')));
+        if (f.password !== f.again) return showError(out, new Error(t('pw.mismatch')));
+        try {
+          await api('POST', '/api/auth/reset', { token, password: f.password });
+          $('#rf').outerHTML = html`${msg('ok', t('rs.done'))}<p style="margin-top:1rem"><a class="btn primary" href="/signin/">${t('rs.back')}</a></p>`.s;
+        } catch (e) { showError(out, e); }
+      };
+    }
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <noscript><p style="padding:2rem">Ma'ak needs JavaScript.</p></noscript>
+</body>
+</html>

@@ -1,0 +1,485 @@
+// Ma'ak clinic app, version 4 screens: orders, results and images; templates, vitals and referrals in the
+// consultation; dashboard; fees and receipts; reports; blocked time; the clinic's own settings and staff;
+// the front desk's results tray; notifications. As everywhere, the server (PostgreSQL RLS) decides what
+// each account may see: a hidden button here is only convenience.
+import {
+  t, lang, pick, api, html, raw, $, $$, ymd, addDays, fmtDate, fmtLong, fmtTime, fmtStamp, nameHtml, toast, msg, tag,
+  openDialog, confirmDialog, showError, formData, icon, mediaThumbs, wireMedia, attachButton, wireAttach, money } from '/shared.js';
+
+let C; // context from clinic.js: { main, me, route, setTitle, isDoctor }
+export function init(ctx) { C = ctx; }
+const ME = () => C.me();
+const typeLabel = (o) => pick(o.type_label, o.type_label_ar) || o.type_code;
+const typeOf = (code) => ME().lists.order_types.find((x) => x.code === code) || { label: code };
+const specLabel = (id) => { const s = ME().lists.specialties.find((x) => x.specialty_id === id); return s ? pick(s.label, s.label_ar) : ''; };
+const specOptions = (sel, blank = true) => html`${blank ? html`<option value="">—</option>` : ''}${ME().lists.specialties.map((s) => html`<option value="${s.specialty_id}" ${s.specialty_id === sel ? raw('selected') : ''}>${pick(s.label, s.label_ar)}</option>`)}`;
+
+// ================================================================ orders on a visit (US-6.1 … US-6.8)
+// One order with its result and images. `own` = my clinic ordered it, so a doctor may file the result
+// and attach photos; a shared clinic only reads.
+export function orderBlock(o, { own = false } = {}) {
+  const doctor = C.isDoctor();
+  const isOp = o.type_code === 'operation';
+  return html`<div class="order" id="order-${o.order_id}">
+    <div class="order-head">
+      ${tag('type', typeLabel(o), o.type_code === 'lab' ? icon.flask : icon.file)}
+      <b>${o.name}${o.body_site ? html` <span class="muted">— ${o.body_site}</span>` : ''}</b>
+      ${o.urgent ? tag('overdue', t('ord.urgent'), icon.alert) : ''}
+      ${isOp ? (o.performed_on ? html`<span class="small muted">${t('ord.performed')} ${fmtDate(o.performed_on)}</span>` : '')
+    : o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}
+    </div>
+    ${o.instructions ? html`<p class="small muted">${o.instructions}</p>` : ''}
+    ${o.has_result ? html`<div class="result ${o.result_abnormal ? 'abnormal' : ''}">
+      ${o.result_abnormal ? html`<b>${t('res.abnormal')}.</b> ` : ''}${o.result_value ? html`<b>${o.result_value}</b>` : ''}${o.result_report ? html`<div>${o.result_report}</div>` : ''}
+      <div class="small muted">${t('res.on', { date: fmtDate(o.result_on) })}</div></div>` : ''}
+    ${mediaThumbs(o.media)}
+    ${own && doctor && !isOp ? html`<div class="row" style="margin-top:.5rem;gap:.4rem">
+      <button type="button" class="btn small" data-result="${o.order_id}">${icon.edit}${o.has_result ? t('res.edit') : t('res.add')}<span class="sr-only"> — ${o.name}</span></button>
+      ${attachButton(o.order_id)}</div>` : ''}
+  </div>`;
+}
+export function ordersSection(orders, opts) {
+  if (!orders || !orders.length) return '';
+  return html`<div class="orders" style="margin-top:.8rem"><div class="small" style="font-weight:600">${icon.flask} ${t('ord.h')}</div>${orders.map((o) => orderBlock(o, opts))}</div>`;
+}
+export function wireOrders(root, orders, refresh) {
+  wireMedia(root);
+  wireAttach(root, refresh);
+  $$('[data-result]', root).forEach((b) => {
+    b.onclick = () => resultDialog(orders.find((o) => o.order_id === Number(b.dataset.result)), refresh);
+  });
+}
+function resultDialog(o, refresh) {
+  const dlg = openDialog({
+    title: t('res.h', { name: o.name }), wide: true,
+    body: html`<form id="resf" class="stack" novalidate>
+      <div class="field"><label for="res-v">${t('res.value')}</label><input id="res-v" name="value" type="text" value="${o.result_value || ''}" aria-describedby="res-vh"><span class="hint" id="res-vh">${t('res.value.hint')}</span></div>
+      <div class="field"><label for="res-r">${t('res.report')}</label><textarea id="res-r" name="report" rows="4">${o.result_report || ''}</textarea></div>
+      <label class="check"><input type="checkbox" name="abnormal" ${o.result_abnormal ? raw('checked') : ''}> ${t('res.abnormal')}</label>
+      <p class="hint">${t('res.photo.hint')}</p>
+      <div id="resf-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="resf" class="btn primary">${t('save')}</button>`,
+  });
+  $('#resf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = formData(ev.target);
+    try { await api('PUT', `/api/orders/${o.order_id}/result`, { value: f.value, report: f.report, abnormal: !!f.abnormal }); dlg.close(); toast(t('res.saved')); refresh(); }
+    catch (e) { showError($('#resf-err', dlg), e); }
+  };
+}
+
+export const vitalsLine = (v) => (v ? html`<div class="vitals small" aria-label="${t('vit.h')}">
+  <b>${t('vit.h')}:</b>
+  ${v.bp_systolic ? html`<span>${t('vit.bp')} <b class="ltr">${v.bp_systolic}/${v.bp_diastolic || '?'}</b></span>` : ''}
+  ${v.pulse ? html`<span>${t('vit.pulse')} <b>${v.pulse}</b></span>` : ''}
+  ${v.temp_c ? html`<span>${t('vit.temp')} <b>${v.temp_c} °C</b></span>` : ''}
+  ${v.weight_kg ? html`<span>${t('vit.weight')} <b>${v.weight_kg} kg</b></span>` : ''}
+  ${v.height_cm ? html`<span>${t('vit.height')} <b>${v.height_cm} cm</b></span>` : ''}
+  ${v.weight_kg && v.height_cm ? html`<span>BMI <b>${(v.weight_kg / ((v.height_cm / 100) ** 2)).toFixed(1)}</b></span>` : ''}
+</div>` : '');
+export const referralLines = (refs) => (refs && refs.length ? refs.map((r) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(r.specialty, r.specialty_ar)} — ${r.reason}</p>`) : '');
+
+// ================================================================ tests & imaging on the patient record (US-6.5, US-2.4)
+export async function recordPanel(el, patientId, types) {
+  const r = await api('GET', `/api/clinic/patients/${patientId}/record${types ? `?types=${types}` : ''}`);
+  el.innerHTML = r.groups.length ? html`${r.groups.map((g) => html`<section class="card" style="margin-bottom:1rem" aria-labelledby="g-${g.type_code}">
+    <h3 id="g-${g.type_code}">${pick(g.label, g.label_ar)} <span class="muted small">(${g.orders.length})</span></h3>
+    ${g.orders.map((o) => html`<div><p class="small muted" style="margin-top:.6rem">${fmtDate(o.performed_on || o.ordered_on)} · ${pick(o.clinic_name, o.clinic_name_ar)} · ${o.doctor_name}
+      ${o.shared ? tag('shared', t('shared.short'), icon.share) : ''}</p>${orderBlock(o, { own: !o.shared })}</div>`)}
+  </section>`)}`.s : html`<div class="card empty">${t('rec.none')}</div>`.s;
+  wireOrders(el, r.groups.flatMap((g) => g.orders), () => recordPanel(el, patientId, types));
+}
+
+// ================================================================ consultation extras (template, vitals, orders, referral, fee)
+export async function consultExtras(v) {
+  const tpl = await api('GET', '/api/templates').catch(() => null);
+  const vt = (v && v.vitals) || {};
+  const ref = v && v.referrals && v.referrals[0];
+  const opts = (f) => (pick(f.options, f.options_ar) || '').split('\n').filter(Boolean);
+  return {
+    template: tpl && tpl.fields.length ? html`<details class="card" open><summary><b>${t('tpl.h', { name: pick(tpl.name, tpl.name_ar) })}</b></summary>
+      <p class="hint">${t('tpl.hint')}</p>
+      ${tpl.fields.map((f) => html`<div role="group" aria-label="${pick(f.label, f.label_ar)}" style="margin-top:.6rem">
+        <div class="small" style="font-weight:600">${pick(f.label, f.label_ar)} <span class="muted">→ ${t(`tpl.to.${f.target}`)}</span></div>
+        <div class="tpl-pick">${opts(f).map((o) => html`<button type="button" class="btn small" data-tpl="${f.target}" data-kind="${f.kind}">${o}</button>`)}</div></div>`)}
+    </details>` : '',
+    vitals: html`<fieldset><legend>${t('vit.h')}</legend><div class="vitals-grid">
+      <div class="field"><label for="vt-sys">${t('vit.sys')}</label><input id="vt-sys" name="vt_bp_systolic" type="number" inputmode="numeric" min="50" max="300" value="${vt.bp_systolic ?? ''}"></div>
+      <div class="field"><label for="vt-dia">${t('vit.dia')}</label><input id="vt-dia" name="vt_bp_diastolic" type="number" inputmode="numeric" min="20" max="200" value="${vt.bp_diastolic ?? ''}"></div>
+      <div class="field"><label for="vt-pulse">${t('vit.pulse')}</label><input id="vt-pulse" name="vt_pulse" type="number" inputmode="numeric" min="20" max="250" value="${vt.pulse ?? ''}"></div>
+      <div class="field"><label for="vt-temp">${t('vit.temp')} (°C)</label><input id="vt-temp" name="vt_temp_c" type="number" inputmode="decimal" step="0.1" min="30" max="45" value="${vt.temp_c ?? ''}"></div>
+      <div class="field"><label for="vt-w">${t('vit.weight')} (kg)</label><input id="vt-w" name="vt_weight_kg" type="number" inputmode="decimal" step="0.1" min="1" max="400" value="${vt.weight_kg ?? ''}"></div>
+      <div class="field"><label for="vt-h">${t('vit.height')} (cm)</label><input id="vt-h" name="vt_height_cm" type="number" inputmode="numeric" min="30" max="250" value="${vt.height_cm ?? ''}"></div>
+    </div></fieldset>`,
+    orders: html`<fieldset><legend>${t('ord.h')}</legend>
+      <p class="hint">${t('ord.hint')}</p>
+      <div id="ord-rows"></div>
+      <button type="button" class="btn small" id="ord-add" style="margin-top:.6rem">${icon.plus}${t('ord.add')}</button>
+    </fieldset>`,
+    referral: html`<fieldset><legend>${t('ref.h')}</legend><div class="grid2">
+      <div class="field"><label for="ref-s">${t('ref.to')}</label><select id="ref-s" name="ref_specialty">${specOptions(ref ? ref.to_specialty_id : null)}</select></div>
+      <div class="field"><label for="ref-r">${t('ref.reason')}</label><input id="ref-r" name="ref_reason" type="text" maxlength="1000" value="${ref ? ref.reason : ''}"></div>
+    </div></fieldset>`,
+    fee: html`<fieldset><legend>${t('fee.h')}</legend>
+      <div class="chips" role="radiogroup" aria-label="${t('fee.kind')}">
+        <label><input type="radio" name="charge_kind" value="" checked> ${t('fee.auto')}</label>
+        <label><input type="radio" name="charge_kind" value="first"> ${t('fee.first')}${ME().clinic.fee_first ? ` (${money(ME().clinic.fee_first)})` : ''}</label>
+        <label><input type="radio" name="charge_kind" value="follow_up"> ${t('fee.follow_up')}${ME().clinic.fee_follow_up ? ` (${money(ME().clinic.fee_follow_up)})` : ''}</label>
+      </div><p class="hint">${t('fee.hint')}</p></fieldset>`,
+    orders0: (v && v.orders) || [],
+  };
+}
+export function wireConsultExtras(form, orders0) {
+  const rows = $('#ord-rows', form);
+  const renumber = () => $$('.order-row', rows).forEach((row, i) => {
+    row.setAttribute('aria-label', t('ord.line', { n: i + 1 }));
+    row.querySelector('.ord-del').setAttribute('aria-label', t('ord.remove', { n: i + 1 }));
+  });
+  const addRow = (o = {}) => {
+    const div = document.createElement('div');
+    div.className = 'order-row';
+    div.setAttribute('role', 'group');
+    div.dataset.orderId = o.order_id || '';
+    div.innerHTML = html`
+      <label class="field">${t('ord.type')}<select name="type_code">${ME().lists.order_types.map((x) => html`<option value="${x.code}" ${o.type_code === x.code ? raw('selected') : ''}>${pick(x.label, x.label_ar)}</option>`)}</select></label>
+      <label class="field">${t('ord.name')}<input name="name" type="text" value="${o.name || ''}" maxlength="160"></label>
+      <label class="field ord-site">${t('ord.site')}<input name="body_site" type="text" value="${o.body_site || ''}" maxlength="80"></label>
+      <label class="check"><input type="checkbox" name="urgent" ${o.urgent ? raw('checked') : ''}> ${t('ord.urgent')}</label>
+      <button type="button" class="btn small ghost ord-del">${icon.trash}</button>
+      <label class="field ord-when" style="grid-column:1/-1" hidden>${t('ord.performed')}<input name="performed_on" type="date" max="${ymd()}" value="${o.performed_on || ''}"></label>
+      <label class="field" style="grid-column:1/-1">${t('ord.instr')}<input name="instructions" type="text" value="${o.instructions || ''}" maxlength="300"></label>`.s;
+    const sync = () => {
+      const code = div.querySelector('[name=type_code]').value;
+      div.querySelector('.ord-when').hidden = code !== 'operation';
+      div.querySelector('.ord-site input').required = !!typeOf(code).needs_site;
+    };
+    div.querySelector('[name=type_code]').onchange = sync;
+    sync();
+    div.querySelector('.ord-del').onclick = () => { div.remove(); renumber(); $('#ord-add', form).focus(); };
+    rows.append(div);
+    renumber();
+    return div;
+  };
+  orders0.forEach((o) => addRow(o));
+  $('#ord-add', form).onclick = () => addRow().querySelector('[name=name]').focus();
+  // Template: a click writes the option into its field (pick = replace a matching line, multi = add).
+  $$('[data-tpl]', form).forEach((b) => {
+    b.onclick = () => {
+      const el = form.querySelector(`[name=${b.dataset.tpl}]`);
+      if (!el) return;
+      const val = b.textContent.trim();
+      const cur = el.value.trim();
+      if (el.tagName === 'INPUT') el.value = b.dataset.kind === 'multi' && cur ? `${cur}; ${val}` : val;
+      else el.value = cur ? `${cur}${cur.endsWith('.') ? '' : ';'} ${val}` : val;
+      b.setAttribute('aria-pressed', 'true');
+      toast(t('tpl.added', { text: val }));
+    };
+  });
+}
+export function readConsultExtras(form) {
+  const f = formData(form);
+  const orders = $$('.order-row', form).map((row) => ({
+    order_id: Number(row.dataset.orderId) || undefined,
+    type_code: row.querySelector('[name=type_code]').value, name: row.querySelector('[name=name]').value,
+    body_site: row.querySelector('[name=body_site]').value, urgent: row.querySelector('[name=urgent]').checked,
+    performed_on: row.querySelector('[name=performed_on]').value, instructions: row.querySelector('[name=instructions]').value,
+  })).filter((o) => o.name.trim() || o.order_id);
+  const vitals = {};
+  for (const k of ['bp_systolic', 'bp_diastolic', 'pulse', 'temp_c', 'weight_kg', 'height_cm']) vitals[k] = f[`vt_${k}`];
+  return {
+    orders, vitals,
+    referral: f.ref_specialty ? { to_specialty_id: Number(f.ref_specialty), reason: f.ref_reason } : null,
+    charge_kind: f.charge_kind || undefined,
+  };
+}
+
+// US-3.5 / US-3.6: a flagged medicine needs the doctor's reason. Resolves to the reasons, or null.
+export function drugWarningDialog(warnings, rx) {
+  return new Promise((resolve) => {
+    let out = null;
+    const byLine = {};
+    for (const w of warnings) (byLine[w.index] = byLine[w.index] || []).push(w);
+    const dlg = openDialog({
+      title: t('dw.h'), wide: true,
+      body: html`<form id="dwf" class="stack" novalidate>
+        ${msg('warn', t('dw.lead'))}
+        ${Object.entries(byLine).map(([i, ws]) => html`<fieldset><legend>${rx[i].drug}</legend>
+          <ul>${ws.map((w) => html`<li><b>${w.kind === 'allergy' ? t('dw.allergy') : t('dw.duplicate')}</b>: ${w.detail}</li>`)}</ul>
+          <div class="field"><label for="dw-${i}">${t('dw.reason')}</label><input id="dw-${i}" name="r${i}" type="text" maxlength="300" required></div>
+        </fieldset>`)}
+        <p class="hint">${t('dw.notdb')}</p>
+        <div id="dwf-err"></div></form>`,
+      foot: html`<button type="button" class="btn" data-close>${t('dw.back')}</button><button type="submit" form="dwf" class="btn danger">${t('dw.continue')}</button>`,
+      onClose: () => resolve(out),
+    });
+    $('#dwf', dlg).onsubmit = (ev) => {
+      ev.preventDefault();
+      const f = formData(ev.target);
+      const missing = Object.keys(byLine).filter((i) => !(f[`r${i}`] || '').trim());
+      if (missing.length) { missing.forEach((i) => $(`#dw-${i}`, dlg).setAttribute('aria-invalid', 'true')); return showError($('#dwf-err', dlg), new Error(t('dw.need'))); }
+      out = Object.fromEntries(Object.keys(byLine).map((i) => [i, f[`r${i}`].trim()]));
+      dlg.close();
+    };
+  });
+}
+
+// ================================================================ dashboard (US-8.6)
+export async function viewDashboard() {
+  C.setTitle(t('nav.home'));
+  const d = await api('GET', '/api/clinic/dashboard');
+  const doctor = C.isDoctor();
+  const stat = (n, label, href, cls = '') => html`<a class="stat ${cls}" href="${href}"><span class="n">${n}</span><span class="l">${label}</span></a>`;
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('dash.h', { name: ME().user.display_name })}</h1><p class="muted">${fmtLong(d.date)}</p></div>
+    ${doctor ? html`<h2 class="section-title">${t('dash.mine')}</h2><div class="stat-grid">
+      ${stat(d.my_today.left, t('dash.my_left'), '#/today')}
+      ${stat(d.my_today.waiting, t('dash.waiting'), '#/today')}
+      ${stat(d.drafts, t('dash.drafts'), '#/patients')}
+      ${stat(d.results_waiting, t('dash.results'), '#/results')}
+      ${d.urgent_waiting ? stat(d.urgent_waiting, t('dash.urgent'), '#/results') : ''}
+    </div>` : ''}
+    <h2 class="section-title">${t('dash.clinic')}</h2><div class="stat-grid">
+      ${stat(d.appointments.booked, t('dash.booked'), '#/today')}
+      ${stat(d.appointments.waiting, t('dash.waiting'), '#/today')}
+      ${stat(d.appointments.seen, t('dash.seen'), '#/today')}
+      ${stat(d.follow_ups.overdue + d.follow_ups.due, t('dash.followups', { n: d.follow_ups.overdue }), '#/followups')}
+      ${stat(d.access_requests_pending, t('dash.requests'), '#/access')}
+      ${!doctor ? stat(d.desk_orders_waiting, t('dash.desk'), '#/results') : ''}
+      ${stat(money(d.fees.taken_today), t('dash.taken'), '#/fees')}
+      ${stat(d.fees.unpaid, t('dash.unpaid', { amount: money(d.fees.unpaid_amount) }), '#/fees')}
+    </div>`.s;
+}
+
+// ================================================================ results tray: doctor (unfiled) and front desk (US-7.5)
+export async function viewResults() {
+  C.setTitle(t('nav.results'));
+  if (!C.isDoctor()) return viewDesk();
+  const list = await api('GET', '/api/clinic/orders');
+  const waiting = list.filter((o) => !o.has_result).length;
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.results')}</h1></div>
+    <p class="muted">${t('res.tray.lead', { n: waiting })}</p>
+    ${list.length ? list.map((o) => html`<div style="margin-top:.8rem"><p class="small"><a href="#/patient/${o.patient_id}">${nameHtml(o.patient_name, o.patient_name_ar)}</a> <span class="muted ltr">${o.mrn}</span> · ${fmtDate(o.ordered_on)}</p>${orderBlock(o, { own: true })}</div>`)
+    : html`<div class="card empty">${t('desk.none')}</div>`}`.s;
+  wireOrders(C.main(), list, () => C.route());
+}
+async function viewDesk() {
+  const list = await api('GET', '/api/clinic/desk/orders');
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.results')}</h1></div>
+    <p class="muted">${t('desk.lead')}</p>
+    ${list.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
+      <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('ord.h')}</th><th scope="col">${t('status')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
+      <tbody>${list.map((o) => html`<tr><td>${fmtDate(o.ordered_on)}</td>
+        <td>${nameHtml(o.patient_name, o.patient_name_ar)}<div class="small muted ltr">${o.mrn}</div></td>
+        <td>${pick(typeOf(o.type_code).label, typeOf(o.type_code).label_ar)}: <b>${o.name}</b> ${o.urgent ? tag('overdue', t('ord.urgent'), icon.alert) : ''}</td>
+        <td>${o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}${o.images ? html` <span class="small muted">${t('desk.images', { n: o.images })}</span>` : ''}</td>
+        <td>${attachButton(o.order_id, t('desk.attach'))}</td></tr>`)}</tbody></table></div>` : html`<div class="card empty">${t('desk.none')}</div>`}`.s;
+  wireAttach(C.main(), () => C.route());
+}
+
+// ================================================================ fees and receipts (US-8.1, US-8.2, US-8.3)
+export async function viewFees(q) {
+  C.setTitle(t('nav.fees'));
+  const date = q.get('date') || '';
+  const list = await api('GET', `/api/clinic/charges${date ? `?date=${date}` : ''}`);
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.fees')}</h1>
+    <form class="row" id="fee-day"><label for="fee-d">${t('fee.day')}</label><input id="fee-d" type="date" value="${date}" max="${ymd()}" style="width:auto">
+      <button class="btn" type="submit">${t('fee.show')}</button>${date ? html`<a class="btn" href="#/fees">${t('fee.unpaid')}</a>` : ''}</form></div>
+    <p class="muted">${date ? t('fee.lead.day', { date: fmtLong(date) }) : t('fee.lead')}</p>
+    ${list.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
+      <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('fee.kind')}</th><th scope="col">${t('fee.amount')}</th><th scope="col">${t('status')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
+      <tbody>${list.map((c) => html`<tr><td>${fmtDate(c.visit_date)}</td>
+        <td>${c.patient_id ? html`<a href="#/patient/${c.patient_id}">${nameHtml(c.patient_name, c.patient_name_ar)}</a>` : '—'}<div class="small muted ltr">${c.mrn || ''}</div></td>
+        <td>${t(`fee.${c.kind}`)}</td><td class="num"><b>${money(c.amount)}</b></td>
+        <td>${c.paid ? tag('final', t('fee.paid'), icon.check) : tag('due', t('fee.notpaid'), icon.clock)}${c.receipt_number ? html`<div class="small ltr">${c.receipt_number}</div>` : ''}</td>
+        <td><div class="row" style="gap:.4rem">
+          ${!c.paid ? html`<button type="button" class="btn small" data-fee-edit="${c.visit_id}">${icon.edit}${t('fee.change')}</button><button type="button" class="btn small primary" data-pay="${c.visit_id}">${t('fee.markpaid')}<span class="sr-only"> — ${c.patient_name}</span></button>` : ''}
+          ${c.paid ? html`<button type="button" class="btn small" data-receipt="${c.visit_id}">${icon.print}${c.receipt_number ? t('rc.print') : t('rc.issue')}<span class="sr-only"> — ${c.patient_name}</span></button>` : ''}
+        </div></td></tr>`)}</tbody></table></div>` : html`<div class="card empty" style="margin-top:1rem">${t('fee.none')}</div>`}`.s;
+  $('#fee-day').onsubmit = (ev) => { ev.preventDefault(); location.hash = `#/fees?date=${$('#fee-d').value}`; };
+  $$('[data-pay]').forEach((b) => { b.onclick = async () => { try { await api('PUT', `/api/visits/${b.dataset.pay}/charge`, { paid: true }); toast(t('fee.done')); C.route(); } catch (e) { toast(e.message); } }; });
+  $$('[data-receipt]').forEach((b) => { b.onclick = async () => {
+    try { const r = await api('POST', `/api/visits/${b.dataset.receipt}/receipt`); window.open(`/clinic/receipt.html?id=${r.receipt_id}&app=clinic&lang=${lang}`, '_blank'); C.route(); } catch (e) { toast(e.message); }
+  }; });
+  $$('[data-fee-edit]').forEach((b) => { b.onclick = () => feeDialog(list.find((c) => c.visit_id === Number(b.dataset.feeEdit))); });
+}
+function feeDialog(c) {
+  const dlg = openDialog({
+    title: t('fee.change'),
+    body: html`<form id="ff" class="stack" novalidate>
+      <fieldset><legend>${t('fee.kind')}</legend><div class="chips">
+        <label><input type="radio" name="kind" value="first" ${c.kind === 'first' ? raw('checked') : ''}> ${t('fee.first')}</label>
+        <label><input type="radio" name="kind" value="follow_up" ${c.kind === 'follow_up' ? raw('checked') : ''}> ${t('fee.follow_up')}</label></div></fieldset>
+      <div class="field"><label for="ff-a">${t('fee.amount')} (${t('egp')})</label><input id="ff-a" name="amount" type="number" inputmode="decimal" min="0" step="0.5" value="${c.amount}"></div>
+      <p class="hint">${t('fee.change.hint')}</p><div id="ff-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="ff" class="btn primary">${t('save')}</button>`,
+  });
+  $('#ff', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = formData(ev.target);
+    try { await api('PUT', `/api/visits/${c.visit_id}/charge`, { kind: f.kind, amount: f.amount }); dlg.close(); toast(t('saved')); C.route(); } catch (e) { showError($('#ff-err', dlg), e); }
+  };
+}
+
+// ================================================================ reports (US-8.4, US-8.7, US-8.8)
+export async function viewReports(q) {
+  C.setTitle(t('nav.reports'));
+  if (!C.isDoctor()) { C.main().innerHTML = msg('error', t('rep.doctoronly')).s; return; }
+  const tab = q.get('tab') || 'takings';
+  const tabs = ['takings', 'seen', 'missed'];
+  const head = html`<div class="page-head"><h1>${t('nav.reports')}</h1></div>
+    <nav class="row" aria-label="${t('nav.reports')}" style="margin-bottom:1rem">${tabs.map((x) => html`<a class="btn ${x === tab ? 'primary' : ''}" href="#/reports?tab=${x}" ${x === tab ? raw('aria-current="page"') : ''}>${t(`rep.${x}`)}</a>`)}</nav>`;
+  if (tab === 'takings') {
+    const r = await api('GET', '/api/clinic/reports/takings');
+    C.main().innerHTML = html`${head}<p class="muted">${t('rep.range', { from: fmtDate(r.from), to: fmtDate(r.to) })}</p>
+      <div class="stat-grid"><div class="stat"><span class="n">${money(r.total)}</span><span class="l">${t('rep.total', { n: r.visits })}</span></div>
+        <div class="stat"><span class="n">${money(r.unpaid.amount)}</span><span class="l">${t('rep.unpaid', { n: r.unpaid.n })}</span></div></div>
+      ${r.days.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('rep.takings')}</caption>
+        <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('rep.visits')}</th><th scope="col">${t('fee.first')}</th><th scope="col">${t('fee.follow_up')}</th><th scope="col">${t('rep.sum')}</th></tr></thead>
+        <tbody>${r.days.map((d) => html`<tr><td>${fmtDate(d.day)}</td><td class="num">${d.n}</td><td class="num">${money(d.first)}</td><td class="num">${money(d.follow_up)}</td><td class="num"><b>${money(d.total)}</b></td></tr>`)}</tbody></table></div>`
+    : html`<div class="card empty">${t('rep.none')}</div>`}`.s;
+  } else if (tab === 'seen') {
+    const r = await api('GET', '/api/clinic/reports/seen');
+    C.main().innerHTML = html`${head}<p class="muted">${t('rep.range', { from: fmtDate(r.from), to: fmtDate(r.to) })}</p>
+      <div class="stat-grid"><div class="stat"><span class="n">${r.patients}</span><span class="l">${t('rep.patients')}</span></div>
+        <div class="stat"><span class="n">${r.visits.length}</span><span class="l">${t('rep.consults')}</span></div>
+        ${Object.entries(r.by_doctor).map(([d, n]) => html`<div class="stat"><span class="n">${n}</span><span class="l">${d}</span></div>`)}</div>
+      ${r.visits.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('rep.seen')}</caption>
+        <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('doctor')}</th><th scope="col">${t('c.diagnosis')}</th></tr></thead>
+        <tbody>${r.visits.map((v) => html`<tr><td>${fmtDate(v.visit_date)}</td><td><a href="#/patient/${v.patient_id}">${nameHtml(v.patient_name, v.patient_name_ar)}</a></td><td>${v.doctor_name}</td><td>${v.diagnosis || ''}</td></tr>`)}</tbody></table></div>`
+    : html`<div class="card empty">${t('rep.none')}</div>`}`.s;
+  } else {
+    const r = await api('GET', '/api/clinic/reports/missed');
+    C.main().innerHTML = html`${head}<p class="muted">${t('rep.missed.lead')}</p>
+      <h2 class="section-title">${t('rep.missed.fu')} (${r.follow_ups.length})</h2>
+      ${r.follow_ups.length ? html`<div class="table-wrap"><table class="data"><thead><tr><th scope="col">${t('fu.due')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('phone')}</th><th scope="col">${t('status')}</th><th scope="col">${t('reason')}</th></tr></thead>
+        <tbody>${r.follow_ups.map((f) => html`<tr><td>${fmtDate(f.due_date)}</td><td><a href="#/patient/${f.patient_id}">${nameHtml(f.patient_name, f.patient_name_ar)}</a></td><td class="ltr">${f.phone}</td>
+          <td>${f.status === 'declined' ? tag('declined', t('fu.declined')) : tag('overdue', t('fu.overdue'), icon.alert)}</td><td>${f.reason || ''}${f.outcome_note ? html`<div class="small muted">${f.outcome_note}</div>` : ''}</td></tr>`)}</tbody></table></div>` : html`<div class="card empty">${t('rep.none')}</div>`}
+      <h2 class="section-title">${t('rep.missed.ns')} (${r.no_shows.length})</h2>
+      ${r.no_shows.length ? html`<div class="table-wrap"><table class="data"><thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('phone')}</th><th scope="col">${t('doctor')}</th></tr></thead>
+        <tbody>${r.no_shows.map((a) => html`<tr><td>${fmtStamp(a.starts_at)}</td><td><a href="#/patient/${a.patient_id}">${nameHtml(a.patient_name, a.patient_name_ar)}</a></td><td class="ltr">${a.phone}</td><td>${a.doctor_name}</td></tr>`)}</tbody></table></div>` : html`<div class="card empty">${t('rep.none')}</div>`}`.s;
+  }
+}
+
+// ================================================================ blocked time (US-1.5) and appointment history (US-1.4)
+export async function viewBlocks() {
+  C.setTitle(t('nav.blocks'));
+  const list = await api('GET', '/api/clinic/blocks?days=31');
+  const docs = ME().clinic.doctors;
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.blocks')}</h1></div>
+    <p class="muted">${t('blk.lead')}</p>
+    <form id="blkf" class="card stack" novalidate style="max-width:52rem;margin:1rem 0">
+      <h2>${t('blk.add')}</h2>
+      <div class="grid3">
+        <div class="field"><label for="blk-d">${t('doctor')}</label><select id="blk-d" name="doctor_id">${docs.map((d) => html`<option value="${d.doctor_id}" ${C.isDoctor() && d.doctor_id === ME().user.doctor_id ? raw('selected') : ''}>${pick(d.name, d.name_ar)}</option>`)}</select></div>
+        <div class="field"><label for="blk-date">${t('date')}</label><input id="blk-date" name="date" type="date" min="${ymd()}" value="${addDays(ymd(), 1)}" required></div>
+        <div class="field"><label for="blk-r">${t('reason')}</label><input id="blk-r" name="reason" type="text" maxlength="200" placeholder="${t('blk.reason.ph')}"></div>
+        <div class="field"><label for="blk-s">${t('blk.from')}</label><input id="blk-s" name="from" type="time" step="900" value="09:00" required></div>
+        <div class="field"><label for="blk-e">${t('blk.to')}</label><input id="blk-e" name="to" type="time" step="900" value="17:00" required></div>
+      </div>
+      <div id="blkf-err"></div>
+      <div><button class="btn primary" type="submit">${icon.ban}${t('blk.do')}</button></div>
+    </form>
+    <h2 class="section-title">${t('blk.list')}</h2>
+    ${list.length ? html`<ul class="plain card">${list.map((b) => html`<li class="row"><span style="flex:1"><b>${pick(b.doctor_name, b.doctor_name_ar)}</b> — ${fmtDate(b.starts_at)} ${fmtTime(b.starts_at)}–${b.ends_at.slice(0, 10) === b.starts_at.slice(0, 10) ? fmtTime(b.ends_at) : fmtStamp(b.ends_at)}${b.reason ? html` <span class="muted">· ${b.reason}</span>` : ''}</span>
+      <button type="button" class="btn small" data-unblock="${b.block_id}">${icon.trash}${t('blk.remove')}<span class="sr-only"> — ${b.doctor_name} ${fmtDate(b.starts_at)}</span></button></li>`)}</ul>` : html`<div class="card empty">${t('blk.none')}</div>`}`.s;
+  $('#blkf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = formData(ev.target);
+    try { await api('POST', '/api/clinic/blocks', { doctor_id: Number(f.doctor_id), starts_at: `${f.date} ${f.from}`, ends_at: `${f.date} ${f.to}`, reason: f.reason }); toast(t('blk.done')); C.route(); }
+    catch (e) { showError($('#blkf-err'), e); }
+  };
+  $$('[data-unblock]').forEach((b) => { b.onclick = async () => { try { await api('DELETE', `/api/clinic/blocks/${b.dataset.unblock}`); toast(t('blk.removed')); C.route(); } catch (e) { toast(e.message); } }; });
+}
+export async function historyDialog(a) {
+  const list = await api('GET', `/api/clinic/appointments/${a.appointment_id}/changes`).catch(() => []);
+  openDialog({
+    title: t('hist.h'),
+    body: html`<p>${nameHtml(a.patient_name, a.patient_name_ar)}</p>${list.length ? html`<ul class="plain">${list.map((c) => html`<li>
+      <b>${fmtStamp(c.from_starts_at)}</b> → <b>${fmtStamp(c.to_starts_at)}</b>${c.from_doctor !== c.to_doctor ? html` <span class="muted">(${c.from_doctor} → ${c.to_doctor})</span>` : ''}
+      <div class="small muted">${t('hist.by', { who: c.changed_by_name || '—', when: fmtStamp(c.changed_local) })}${c.reason ? ` · ${c.reason}` : ''}</div></li>`)}</ul>` : html`<p class="muted">${t('hist.none')}</p>`}`,
+    foot: html`<button type="button" class="btn primary" data-close>${t('close')}</button>`,
+  });
+}
+
+// ================================================================ the clinic manages itself (US-9.1, US-9.2, US-7.4, US-8.1)
+export async function viewSettings() {
+  C.setTitle(t('nav.settings'));
+  const s = await api('GET', '/api/clinic/settings');
+  const c = s.clinic;
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.settings')}</h1></div>
+    <div class="record-grid" style="margin-top:0">
+      <div>
+        <section class="card stack" aria-labelledby="cs-h">
+          <h2 id="cs-h">${pick(c.name, c.name_ar)}</h2>
+          ${s.owner ? html`<form id="csf" class="stack" novalidate>
+            <div class="field"><label for="cs-spec">${t('set.spec')}</label><select id="cs-spec" name="specialty_id">${specOptions(c.specialty_id)}</select></div>
+            <div class="grid2">
+              <div class="field"><label for="cs-f1">${t('fee.first')} (${t('egp')})</label><input id="cs-f1" name="fee_first" type="number" inputmode="decimal" min="0" step="5" value="${c.fee_first ?? ''}"></div>
+              <div class="field"><label for="cs-f2">${t('fee.follow_up')} (${t('egp')})</label><input id="cs-f2" name="fee_follow_up" type="number" inputmode="decimal" min="0" step="5" value="${c.fee_follow_up ?? ''}"></div>
+            </div><p class="hint">${t('set.fees.hint')}</p>
+            <div id="csf-err"></div><div><button class="btn primary" type="submit">${t('save')}</button></div></form>`
+    : html`<dl class="kv"><dt>${t('set.spec')}</dt><dd>${specLabel(c.specialty_id) || '—'}</dd><dt>${t('fee.first')}</dt><dd>${money(c.fee_first)}</dd><dt>${t('fee.follow_up')}</dt><dd>${money(c.fee_follow_up)}</dd></dl>
+            <p class="hint">${t('set.owneronly')}</p>`}
+        </section>
+        ${s.owner ? html`<section class="card" style="margin-top:1rem" aria-labelledby="st-h">
+          <div class="row"><h2 id="st-h" style="flex:1">${t('staff.h')}</h2><button class="btn primary small" type="button" id="st-add">${icon.plus}${t('staff.add')}</button></div>
+          <div class="table-wrap"><table class="data"><thead><tr><th scope="col">${t('name.full')}</th><th scope="col">${t('email')}</th><th scope="col">${t('ad.role')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
+          <tbody>${s.staff.map((u) => html`<tr><td>${u.display_name}${u.clinic_owner ? html` ${tag('active', t('staff.owner'))}` : ''}${u.specialty_id ? html`<div class="small muted">${specLabel(u.specialty_id)}</div>` : ''}</td>
+            <td class="ltr">${u.email}</td><td>${t(`role.${u.role}`)}</td>
+            <td>${u.user_id !== ME().user.user_id ? html`<button type="button" class="btn small" data-staff-pw="${u.user_id}">${icon.key}${t('staff.newpw')}<span class="sr-only"> — ${u.display_name}</span></button>` : ''}</td></tr>`)}</tbody></table></div>
+        </section>` : ''}
+      </div>
+      <aside>
+        ${C.isDoctor() ? html`<section class="card stack" aria-labelledby="me-h"><h2 id="me-h">${t('set.me')}</h2>
+          <form id="mef" class="stack"><div class="field"><label for="me-spec">${t('set.myspec')}</label><select id="me-spec" name="specialty_id">${specOptions(s.me && s.me.specialty_id)}</select></div>
+          <div><button class="btn" type="submit">${t('save')}</button></div></form></section>` : ''}
+      </aside>
+    </div>`.s;
+  if ($('#csf')) $('#csf').onsubmit = async (ev) => { ev.preventDefault(); try { await api('PUT', '/api/clinic/settings', formData(ev.target)); toast(t('saved')); await C.reloadMe(); } catch (e) { showError($('#csf-err'), e); } };
+  if ($('#mef')) $('#mef').onsubmit = async (ev) => { ev.preventDefault(); try { await api('PUT', '/api/clinic/me/specialty', formData(ev.target)); toast(t('saved')); } catch (e) { toast(e.message); } };
+  if ($('#st-add')) $('#st-add').onclick = staffDialog;
+  $$('[data-staff-pw]').forEach((b) => { b.onclick = async () => {
+    const u = s.staff.find((x) => x.user_id === Number(b.dataset.staffPw));
+    if (!(await confirmDialog({ title: t('staff.newpw'), text: t('staff.newpw.text', { name: u.display_name }), ok: t('staff.newpw') }))) return;
+    try { const r = await api('POST', `/api/clinic/staff/${u.user_id}/password`); showLogin({ email: u.email, password: r.password, name: u.display_name }); } catch (e) { toast(e.message); }
+  }; });
+}
+function showLogin(login) {
+  openDialog({
+    title: t('login.created'),
+    body: html`<div class="stack"><p>${login.name}</p><dl class="kv"><dt>${t('email')}</dt><dd class="ltr"><b>${login.email}</b></dd><dt>${t('password')}</dt><dd class="ltr"><b class="code-like">${login.password}</b></dd></dl>${msg('warn', t('login.created.once'))}</div>`,
+    foot: html`<button type="button" class="btn primary" data-close autofocus>${t('done')}</button>`,
+  });
+}
+function staffDialog() {
+  const dlg = openDialog({
+    title: t('staff.add'), wide: true,
+    body: html`<form id="sf" class="stack" novalidate>
+      <fieldset><legend>${t('ad.role')}</legend><div class="chips">
+        <label><input type="radio" name="role" value="assistant" checked> ${t('role.assistant')}</label>
+        <label><input type="radio" name="role" value="doctor"> ${t('role.doctor')}</label></div></fieldset>
+      <div class="grid2">
+        <div class="field"><label for="sf-n">${t('name.full')}</label><input id="sf-n" name="name" type="text" required autocomplete="off"></div>
+        <div class="field"><label for="sf-na">${t('name.ar')}</label><input id="sf-na" name="name_ar" type="text" dir="rtl" lang="ar" autocomplete="off"></div>
+        <div class="field"><label for="sf-e">${t('email')}</label><input id="sf-e" name="email" type="email" dir="ltr" required autocomplete="off"></div>
+        <div class="field sf-doc" hidden><label for="sf-syn">${t('staff.syndicate')}</label><input id="sf-syn" name="syndicate_no" type="text" dir="ltr" autocomplete="off"></div>
+        <div class="field sf-doc" hidden><label for="sf-sp">${t('set.myspec')}</label><select id="sf-sp" name="specialty_id">${specOptions(null)}</select></div>
+      </div><div id="sf-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="sf" class="btn primary">${t('ad.add')}</button>`,
+  });
+  $$('[name=role]', dlg).forEach((r) => { r.onchange = () => $$('.sf-doc', dlg).forEach((x) => { x.hidden = r.value !== 'doctor' || !r.checked; }); });
+  $('#sf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { const r = await api('POST', '/api/clinic/staff', formData(ev.target)); dlg.close(); showLogin(r.login); setTimeout(() => C.route(), 50); } catch (e) { showError($('#sf-err', dlg), e); }
+  };
+}
+
+// ================================================================ notifications (US-4.4) — for staff too
+export async function viewNotifications() {
+  C.setTitle(t('notif.h'));
+  const n = await api('GET', '/api/me/notifications');
+  C.main().innerHTML = html`<div class="page-head"><h1>${t('notif.h')}</h1>${n.unread ? html`<button class="btn" id="n-all" type="button">${icon.check}${t('notif.readall')}</button>` : ''}</div>
+    ${n.items.length ? html`<div class="card">${n.items.map((x) => html`<div class="notif ${x.read ? 'read' : 'unread'}"><span class="dot" aria-hidden="true"></span>
+      <div style="flex:1"><b>${pick(x.title, x.title_ar)}</b>${!x.read ? html`<span class="sr-only"> (${t('notif.new')})</span>` : ''}${x.body ? html`<div>${pick(x.body, x.body_ar)}</div>` : ''}<div class="small muted">${fmtStamp(x.created_local)}</div></div></div>`)}</div>`
+    : html`<div class="card empty">${t('notif.none')}</div>`}`.s;
+  if ($('#n-all')) $('#n-all').onclick = async () => { await api('POST', '/api/me/notifications/read-all'); C.route(); C.refreshBell(); };
+}

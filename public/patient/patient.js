@@ -2,8 +2,11 @@
 // Everything shown here comes from /api/me/*, which only ever returns the signed-in patient's
 // released (finalised) record. Private clinician notes never reach this app.
 import {
-  t, lang, setLang, pick, api, session, useSession, html, $, $$, fmtDate, fmtLong, fmtTime,
-  fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts, changePasswordDialog } from '/shared.js';
+  t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, fmtDate, fmtLong, fmtTime,
+  fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts, changePasswordDialog,
+  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money } from '/shared.js';
+
+const TABS = ['home', 'record', 'share', 'clinics', 'notifications'];
 
 useSession('patient');
 let TAB = 'home';
@@ -15,7 +18,7 @@ const view = () => $('#view');
 if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
 
 window.addEventListener('maak:signedout', () => { session.set(null); showLogin(); });
-window.addEventListener('hashchange', () => { const h = location.hash.slice(2); if (['home', 'record', 'share'].includes(h) && session.get()) show(h); });
+window.addEventListener('hashchange', () => { const h = location.hash.slice(2); if (TABS.includes(h) && session.get()) show(h); });
 boot();
 
 async function boot() {
@@ -49,6 +52,7 @@ function shell(me) {
     <header class="app-head">
       <span class="brand"><span class="mark" aria-hidden="true">معك</span><span class="sr-only">Ma'ak</span></span>
       <div class="who"><b><bdi>${pick(me.patient.name, me.patient.name_ar)}</bdi></b><div class="small muted ltr">${me.patient.mrn}</div></div>
+      ${bellButton(me.unread)}
       ${langBtn()}
       <button type="button" class="btn ghost" id="chpw" aria-label="${t('pw.change')}">${icon.key}<span class="hide-xs">${t('pw.change')}</span></button>
       <button type="button" class="btn ghost" id="out" aria-label="${t('signout')}">${icon.logout}<span class="hide-xs">${t('signout')}</span></button>
@@ -58,6 +62,7 @@ function shell(me) {
       <a href="#/home" data-tab="home">${icon.home}<span>${t('p.tab.home')}</span></a>
       <a href="#/record" data-tab="record">${icon.file}<span>${t('p.tab.record')}</span></a>
       <a href="#/share" data-tab="share">${icon.shield}<span>${t('p.tab.share')}</span></a>
+      <a href="#/clinics" data-tab="clinics">${icon.search}<span>${t('p.tab.clinics')}</span></a>
     </nav>`.s;
   $('.skip').onclick = (e) => { e.preventDefault(); view().focus(); };
   $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); shell(ME); };
@@ -67,7 +72,7 @@ function shell(me) {
     session.set(null); location.hash = ''; showLogin();
   };
   const h = location.hash.slice(2);
-  show(['home', 'record', 'share'].includes(h) ? h : 'home', false);
+  show(TABS.includes(h) ? h : 'home', false);
 }
 
 async function show(tab, focus = true) {
@@ -78,6 +83,8 @@ async function show(tab, focus = true) {
     if (tab === 'home') await viewHome();
     if (tab === 'record') await viewRecord();
     if (tab === 'share') await viewShare();
+    if (tab === 'clinics') await viewClinics();
+    if (tab === 'notifications') await viewNotifications();
   } catch (e) { view().innerHTML = msg('error', e.message).s; }
   if (focus) { const h1 = $('#view h1') || view(); h1.setAttribute('tabindex', '-1'); h1.focus(); }
 }
@@ -116,9 +123,15 @@ async function viewRecord() {
   document.title = `${t('p.tab.record')} — Ma'ak`;
   const r = await api('GET', '/api/me/record');
   const prof = r.profile || {};
+  const receipts = await api('GET', '/api/me/receipts').catch(() => []);
+  const F = viewRecord.filter || '';
+  const hasOrders = (v) => v.orders && v.orders.length;
+  const shown = r.visits.filter((v) => (F === 'rx' ? v.prescriptions.length : F === 'tests' ? hasOrders(v) : true));
   view().innerHTML = html`
     <h1>${t('p.tab.record')}</h1>
     <p class="muted">${t('p.record.lead')}</p>
+    <p style="margin-top:.8rem"><a class="btn" href="/patient/record.html?lang=${lang}" target="_blank" rel="noopener">${icon.download}${t('p.download')}</a></p>
+    <p class="small muted" style="margin-top:.3rem">${t('p.download.hint')}</p>
     <section class="card" aria-labelledby="pp-h" style="margin-top:1rem">
       <h2 id="pp-h">${t('profile.h')}</h2>
       <dl class="kv">
@@ -128,19 +141,37 @@ async function viewRecord() {
       </dl>
     </section>
     <h2 class="section-title">${t('p.visits')}</h2>
-    ${r.visits.length ? r.visits.map((v) => html`<article class="card visit" aria-labelledby="pv${v.visit_id}">
+    <div class="chips" role="radiogroup" aria-label="${t('filter.h')}">
+      ${[['', t('filter.everything')], ['rx', t('rx.h')], ['tests', t('filter.alltests')]].map(([k, l]) => html`<label><input type="radio" name="pf" value="${k}" ${F === k ? raw('checked') : ''}> ${l}</label>`)}
+    </div>
+    ${shown.length ? shown.map((v) => html`<article class="card visit" aria-labelledby="pv${v.visit_id}">
       <h3 id="pv${v.visit_id}">${fmtLong(v.visit_date)}</h3>
       <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${pick(v.clinic_name, v.clinic_name_ar)}</p>
       ${v.diagnosis ? html`<p style="margin-top:.5rem"><b>${t('c.diagnosis')}:</b> ${v.diagnosis}</p>` : ''}
       ${v.shareable_summary ? html`<p style="margin-top:.4rem">${v.shareable_summary}</p>` : ''}
+      ${vitalsP(v.vitals)}
       ${v.treatment_plan ? html`<p style="margin-top:.4rem"><b>${t('c.plan')}:</b> ${v.treatment_plan}</p>` : ''}
       ${v.prescriptions.length ? html`<h4 class="rx-h">${icon.pill} ${t('rx.h')}</h4><ul class="rx-list">${v.prescriptions.map((x) => html`<li>
         <b>${x.drug}</b> ${x.dose ? html`— ${x.dose}` : ''}
         <div class="small">${[x.route ? t(`route.${x.route}`) : '', x.frequency, x.duration].filter(Boolean).join(' · ')}</div>
         ${x.instructions ? html`<div class="small muted">${x.instructions}</div>` : ''}</li>`)}</ul>
         <button type="button" class="btn small" data-print="${v.visit_id}" style="margin-top:.6rem">${icon.print}${t('rx.print')}</button>` : ''}
+      ${hasOrders(v) ? html`<h4 class="rx-h">${icon.flask} ${t('ord.h')}</h4>${v.orders.map((o) => html`<div class="order">
+        <div class="order-head"><b>${pick(o.type_label, o.type_label_ar)}: ${o.name}${o.body_site ? ` — ${o.body_site}` : ''}</b>
+          ${o.type_code === 'operation' ? (o.performed_on ? html`<span class="small muted">${fmtDate(o.performed_on)}</span>` : '') : o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}</div>
+        ${o.has_result ? html`<div class="result ${o.result_abnormal ? 'abnormal' : ''}">${o.result_value ? html`<b>${o.result_value}</b>` : ''}${o.result_report ? html`<div>${o.result_report}</div>` : ''}</div>` : ''}
+        ${mediaThumbs(o.media, { removable: true })}
+        ${o.type_code !== 'operation' ? html`<div style="margin-top:.4rem">${attachButton(o.order_id, t('p.addresult'))}</div>` : ''}
+      </div>`)}` : ''}
+      ${(v.referrals || []).map((x) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(x.specialty, x.specialty_ar)} — ${x.reason}</p>`)}
       ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}</p>` : ''}
-    </article>`) : html`<p class="card muted">${t('p.visits.none')}</p>`}`.s;
+    </article>`) : html`<p class="card muted">${t('p.visits.none')}</p>`}
+    ${receipts.length ? html`<section aria-labelledby="rc-h"><h2 id="rc-h" class="section-title">${icon.money} ${t('p.receipts')}</h2>
+      <ul class="cards">${receipts.map((x) => html`<li class="card row"><div style="flex:1"><b>${money(x.amount)}</b> — ${pick(x.clinic_name, x.clinic_name_ar)}<div class="small muted"><span class="ltr">${x.number}</span> · ${fmtStamp(x.issued_local)}</div></div>
+        <a class="btn small" href="/clinic/receipt.html?id=${x.receipt_id}&app=patient&lang=${lang}" target="_blank" rel="noopener">${icon.print}${t('print')}<span class="sr-only"> ${x.number}</span></a></li>`)}</ul></section>` : ''}`.s;
+  $$('[name=pf]').forEach((x) => { x.onchange = () => { viewRecord.filter = x.value; viewRecord().then(() => { const c = $(`[name=pf][value="${x.value}"]`); if (c) c.focus(); }); }; });
+  wireMedia(view(), { onRemoved: () => viewRecord() });
+  wireAttach(view(), () => viewRecord());
   $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=patient&lang=${lang}`, '_blank'); });
 }
 
@@ -176,9 +207,16 @@ async function viewShare() {
 
     <section aria-labelledby="cl-h">
       <h2 id="cl-h" class="section-title">${icon.shield} ${t('p.clinics.h')}</h2>
-      ${a.clinics.length ? a.clinics.map((c) => html`<article class="card row">
-        <div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${t('p.since', { date: fmtStamp(c.granted_at) })}</div></div>
-        <button type="button" class="btn danger" data-revoke="${c.clinic_id}" data-name="${pick(c.clinic_name, c.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></button>
+      ${a.clinics.length ? a.clinics.map((c) => html`<article class="card">
+        <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${t('p.since', { date: fmtStamp(c.granted_at) })}</div>
+          <div class="small">${c.scope && c.scope.length ? t('p.scope.part', { list: c.scope.map((x) => t(`scope.${x}`)).join('، ') }) : t('p.scope.all')}</div></div>
+        <button type="button" class="btn danger" data-revoke="${c.clinic_id}" data-name="${pick(c.clinic_name, c.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></button></div>
+        <details style="margin-top:.6rem"><summary class="btn small">${t('p.scope.h')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></summary>
+          <form class="stack scope-f" data-grant="${c.grant_id}" style="margin-top:.6rem">
+            <fieldset><legend>${t('p.scope.lead')}</legend>
+            ${SCOPES.map((x) => html`<label class="check"><input type="checkbox" name="cat" value="${x}" ${x === 'visits' ? raw('checked disabled') : (!c.scope || !c.scope.length || c.scope.includes(x)) ? raw('checked') : ''}> ${t(`scope.${x}`)}</label>`)}
+            </fieldset><p class="small muted">${t('p.scope.note')}</p>
+            <div><button type="submit" class="btn primary small">${t('save')}</button></div></form></details>
       </article>`) : html`<p class="card muted">${t('p.clinics.none')}</p>`}
       <p class="small muted" style="margin-top:.5rem">${t('p.clinics.note')}</p>
     </section>
@@ -192,6 +230,11 @@ async function viewShare() {
     : html`<p class="card muted">${t('p.log.none')}</p>`}
     </section>`.s;
 
+  $$('.scope-f').forEach((f) => { f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const cats = ['visits', ...$$('input[name=cat]:checked:not(:disabled)', f).map((x) => x.value)];
+    try { await api('PUT', `/api/me/grants/${f.dataset.grant}/scope`, { categories: cats }); toast(t('p.scope.saved')); viewShare(); } catch (e) { toast(e.message); }
+  }; });
   $('#gen').onclick = async () => {
     try { await api('POST', '/api/me/codes'); await viewShare(); const c = $('#the-code'); if (c) c.focus(); } catch (e) { toast(e.message); }
   };
@@ -250,4 +293,44 @@ async function decide(id, approve, a) {
     toast(approve ? t('p.approved', { clinic: name }) : t('p.rejected', { clinic: name }));
     viewShare();
   } catch (e) { toast(e.message); }
+}
+
+const SCOPES = ['visits', 'prescriptions', 'orders', 'results', 'profile'];
+const vitalsP = (v) => (v ? html`<p class="small" style="margin-top:.5rem"><b>${t('vit.h')}:</b>
+  ${[v.bp_systolic ? `${t('vit.bp')} ${v.bp_systolic}/${v.bp_diastolic || '?'}` : '', v.pulse ? `${t('vit.pulse')} ${v.pulse}` : '', v.temp_c ? `${t('vit.temp')} ${v.temp_c} °C` : '',
+    v.weight_kg ? `${t('vit.weight')} ${v.weight_kg} kg` : ''].filter(Boolean).join(' · ')}</p>` : '');
+
+// ================================================================ CLINICS: browse by specialty (US-9.3)
+async function viewClinics() {
+  document.title = `${t('p.tab.clinics')} — Ma'ak`;
+  const sel = viewClinics.spec || '';
+  const list = await api('GET', `/api/clinics${sel ? `?specialty=${sel}` : ''}`);
+  view().innerHTML = html`<h1>${t('p.clinics.find')}</h1>
+    <p class="muted">${t('p.clinics.lead')}</p>
+    <div class="field" style="margin:1rem 0"><label for="spec">${t('set.spec')}</label>
+      <select id="spec"><option value="">${t('p.clinics.all')}</option>${ME.lists.specialties.map((x) => html`<option value="${x.specialty_id}" ${String(x.specialty_id) === String(sel) ? raw('selected') : ''}>${pick(x.label, x.label_ar)}</option>`)}</select></div>
+    <p class="sr-only" role="status">${t('p.clinics.count', { n: list.length })}</p>
+    ${list.length ? html`<ul class="cards">${list.map((c) => html`<li class="card">
+      <h2 style="font-size:1.1rem">${pick(c.name, c.name_ar)}</h2>
+      <p class="small muted">${c.specialty ? pick(c.specialty, c.specialty_ar) : ''}${c.area ? ` · ${c.area}` : ''}</p>
+      ${c.phone ? html`<p class="small"><a class="ltr" href="tel:${c.phone.replace(/\s/g, '')}">${c.phone}</a></p>` : ''}
+      ${c.doctors.length ? html`<ul class="small" style="margin:.4rem 0 0;padding-inline-start:1.1rem">${c.doctors.map((d) => html`<li>${pick(d.name, d.name_ar)}${d.specialty ? ` — ${pick(d.specialty, d.specialty_ar)}` : ''}</li>`)}</ul>` : ''}
+    </li>`)}</ul>` : html`<p class="card muted">${t('p.clinics.nomatch')}</p>`}`.s;
+  $('#spec').onchange = (e) => { viewClinics.spec = e.target.value; viewClinics().then(() => $('#spec').focus()); };
+}
+
+// ================================================================ NOTIFICATIONS (US-4.4)
+async function viewNotifications() {
+  document.title = `${t('notif.h')} — Ma'ak`;
+  const n = await api('GET', '/api/me/notifications');
+  view().innerHTML = html`<h1>${t('notif.h')}</h1>
+    ${n.unread ? html`<p style="margin:.6rem 0"><button class="btn" id="n-all" type="button">${icon.check}${t('notif.readall')}</button></p>` : ''}
+    ${n.items.length ? html`<div class="card">${n.items.map((x) => html`<div class="notif ${x.read ? 'read' : 'unread'}"><span class="dot" aria-hidden="true"></span>
+      <div style="flex:1"><b>${pick(x.title, x.title_ar)}</b>${!x.read ? html`<span class="sr-only"> (${t('notif.new')})</span>` : ''}
+      ${x.body ? html`<div>${pick(x.body, x.body_ar)}</div>` : ''}<div class="small muted">${fmtStamp(x.created_local)}</div>
+      ${x.link ? html`<a class="small" href="${x.link}" data-read="${x.notification_id}">${t('notif.open')}</a>` : ''}</div></div>`)}</div>`
+    : html`<p class="card muted">${t('notif.none')}</p>`}`.s;
+  const refreshBell = async () => { const m = await api('GET', '/api/me/notifications'); const b = $('.bell'); if (b) b.outerHTML = bellButton(m.unread).s; };
+  if ($('#n-all')) $('#n-all').onclick = async () => { await api('POST', '/api/me/notifications/read-all'); await viewNotifications(); refreshBell(); };
+  $$('[data-read]').forEach((a) => { a.onclick = () => { api('POST', `/api/me/notifications/${a.dataset.read}/read`).then(refreshBell).catch(() => {}); }; });
 }

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Receipt — Ma'ak</title>
+  <link rel="stylesheet" href="/shared.css">
+  <style>
+    body { background: #fff; }
+    .sheet { max-width: 32rem; margin: 0 auto; padding: 2rem 1.5rem; }
+    .head { border-bottom: 3px solid var(--primary); padding-bottom: .8rem; }
+    .head h1 { font-size: 1.3rem; color: var(--primary-ink); }
+    .amount { font-size: 2rem; font-weight: 700; color: var(--primary-ink); margin: 1rem 0; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    @page { margin: 12mm; }
+  </style>
+  <script type="module">
+    import { t, setLang, api, useSession, html, $, fmtLong, fmtStamp, pick, msg, icon, money } from '/shared.js';
+    const q = new URLSearchParams(location.search);
+    const app = q.get('app') === 'patient' ? 'patient' : 'clinic';
+    if (q.get('lang')) setLang(q.get('lang'));
+    useSession(app);
+    try {
+      const r = await api('GET', `/api/receipts/${Number(q.get('id'))}`);
+      document.title = `${t('rc.h')} ${r.number}`;
+      $('#sheet').innerHTML = html`
+        <header class="head"><h1>${pick(r.clinic.name, r.clinic.name_ar)}</h1><p>${r.clinic.area || ''}</p><p class="ltr">${r.clinic.phone || ''}</p></header>
+        <h2 style="margin-top:1rem">${t('rc.h')}</h2>
+        <p class="amount">${money(r.amount)}</p>
+        <dl>
+          <dt>${t('rc.number')}</dt><dd class="ltr">${r.number}</dd>
+          <dt>${t('rc.issued')}</dt><dd>${fmtStamp(r.issued_local)}</dd>
+          <dt>${t('patient')}</dt><dd>${pick(r.patient.name, r.patient.name_ar)} <span class="ltr muted">${r.patient.mrn}</span></dd>
+          <dt>${t('rc.for')}</dt><dd>${r.kind ? t(`fee.${r.kind}`) : ''}${r.visit_date ? ` — ${fmtLong(r.visit_date)}` : ''}</dd>
+          ${r.issued_by_name ? html`<dt>${t('rc.by')}</dt><dd>${r.issued_by_name}</dd>` : ''}
+        </dl>
+        <p class="small muted" style="margin-top:2rem">${t('print.footer')}</p>
+        <p class="no-print" style="margin-top:1.5rem"><button class="btn primary" id="print" type="button">${icon.print}${t('print')}</button></p>`.s;
+      $('#print').onclick = () => window.print();
+    } catch (e) {
+      $('#sheet').innerHTML = msg('error', e.message).s;
+    }
+  </script>
+</head>
+<body>
+  <main class="sheet" id="sheet"><p>…</p></main>
+</body>
+</html>

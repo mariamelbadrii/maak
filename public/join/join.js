@@ -37,7 +37,7 @@ function render() {
           ${field('moh_licence_no', t('j.moh'), { ltr: true })}${field('syndicate_reg_no', t('j.syn'), { ltr: true })}</div></fieldset>
         <fieldset><legend>${t('j.director')}</legend><p class="hint small muted">${t('j.director.hint')}</p><div class="stack">
           <div class="grid2">${field('director_name', t('j.dname'))}${field('director_name_ar', t('j.dname_ar'), { req: false })}</div>
-          <div class="grid2">${field('director_syndicate_no', t('j.dsyn'), { ltr: true })}${field('director_specialty', t('j.dspec'), { req: false })}</div>
+          <div class="grid2">${field('director_syndicate_no', t('j.dsyn'), { ltr: true })}<div class="field"><label for="specialty_id">${t('set.spec')}</label><select id="specialty_id" name="specialty_id"><option value="">—</option></select></div></div>
         </div></fieldset>
         <fieldset><legend>${t('j.contact')}</legend><div class="stack">
           <div class="opts">
@@ -111,3 +111,14 @@ async function checkStatus(ev) {
       <p>${t(`j.st.${a.status}`)}${a.status === 'rejected' ? html` <b>${a.decision_note}</b>` : ''}</p></div>`.s;
   } catch (e) { showError(out, e); }
 }
+
+// The clinic's specialty comes from the same controlled list as doctors' and referrals'.
+api('GET', '/api/specialties').then((list) => {
+  const fill = () => {
+    const sel = document.getElementById('specialty_id');
+    if (!sel || sel.options.length > 1) return;
+    for (const x of list) { const o = document.createElement('option'); o.value = x.specialty_id; o.textContent = lang === 'ar' ? x.label_ar : x.label; sel.append(o); }
+  };
+  fill();
+  new MutationObserver(fill).observe(document.getElementById('root'), { childList: true, subtree: true });
+}).catch(() => {});

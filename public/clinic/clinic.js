@@ -2,12 +2,19 @@
 // Permissions come from the signed-in account on the server; hiding a button here is only convenience.
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, ymd, addDays, daysBetween, fmtDate, fmtLong,
-  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog } from '/shared.js';
+  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog, bellButton } from '/shared.js';
+import * as more from '/clinic/more.js';
+const moreViews = more; // `more` is also a local name in apptActions
 
 useSession('clinic');
 let ME = null;          // { user, clinic: {…, doctors}, lists }
 const main = () => $('#main');
 const isDoctor = () => ME && ME.user.role === 'doctor';
+more.init({ main: () => $('#main'), me: () => ME, route: () => route(), setTitle: (s) => setTitle(s), isDoctor,
+  reloadMe: async () => { ME = await api('GET', '/api/auth/me'); }, refreshBell });
+async function refreshBell() {
+  try { const n = await api('GET', '/api/me/notifications'); const b = $('.bell'); if (b) b.outerHTML = bellButton(n.unread).s; } catch { /* ignore */ }
+}
 
 // ================================================================ boot
 window.addEventListener('maak:signedout', () => { session.set(null); ME = null; showLogin(); });
@@ -53,16 +60,23 @@ function showApp() {
       <a class="brand" href="#/today"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a>
       <div><div class="clinic-name">${pick(c.name, c.name_ar)}</div><div class="small muted">${ME.user.display_name} · ${t(`role.${ME.user.role}`)}</div></div>
       <span class="spacer"></span>
+      ${bellButton(ME.unread)}
       ${langButton()}
       <button class="btn ghost" id="chpw" type="button">${icon.key}${t('pw.change')}</button>
       <button class="btn" id="logout" type="button">${icon.logout}${t('signout')}</button>
     </header>
     <div class="shell">
       <nav class="side" aria-label="${t('nav.label')}">
+        <a href="#/home" data-nav="home">${icon.grid}${t('nav.home')}</a>
         <a href="#/today" data-nav="today">${icon.calendar}${t('nav.today')}</a>
         <a href="#/patients" data-nav="patients">${icon.users}${t('nav.patients')}</a>
+        <a href="#/results" data-nav="results">${icon.flask}${t('nav.results')}</a>
         <a href="#/followups" data-nav="followups">${icon.phone}${t('nav.followups')}</a>
         <a href="#/access" data-nav="access">${icon.key}${t('nav.access')}</a>
+        <a href="#/fees" data-nav="fees">${icon.money}${t('nav.fees')}</a>
+        ${isDoctor() ? html`<a href="#/reports" data-nav="reports">${icon.chart}${t('nav.reports')}</a>` : ''}
+        <a href="#/blocks" data-nav="blocks">${icon.ban}${t('nav.blocks')}</a>
+        <a href="#/settings" data-nav="settings">${icon.settings}${t('nav.settings')}</a>
       </nav>
       <main id="main" tabindex="-1"></main>
     </div>`.s;
@@ -80,7 +94,7 @@ function showApp() {
 let current = '';
 async function route() {
   if (!ME) return;
-  const h = location.hash.replace(/^#\/?/, '') || 'today';
+  const h = location.hash.replace(/^#\/?/, '') || 'home';
   const [path, qs] = h.split('?');
   const q = new URLSearchParams(qs || '');
   const parts = path.split('/');
@@ -90,7 +104,14 @@ async function route() {
   current = h;
   clearInterval(route.timer);
   try {
-    if (parts[0] === 'today') await viewToday(q.get('date') || ymd());
+    if (parts[0] === 'home') await more.viewDashboard();
+    else if (parts[0] === 'results') await more.viewResults();
+    else if (parts[0] === 'fees') await more.viewFees(q);
+    else if (parts[0] === 'reports') await more.viewReports(q);
+    else if (parts[0] === 'blocks') await more.viewBlocks();
+    else if (parts[0] === 'settings') await more.viewSettings();
+    else if (parts[0] === 'notifications') { await more.viewNotifications(); refreshBell(); }
+    else if (parts[0] === 'today') await viewToday(q.get('date') || ymd());
     else if (parts[0] === 'patients' && parts[1] === 'new') await viewRegister();
     else if (parts[0] === 'patients') await viewPatients(q.get('q') || '');
     else if (parts[0] === 'patient') await viewPatient(Number(parts[1]));
@@ -98,7 +119,7 @@ async function route() {
     else if (parts[0] === 'visit') await viewConsult({ visitId: Number(parts[1]) });
     else if (parts[0] === 'followups') await viewFollowups();
     else if (parts[0] === 'access') await viewAccess();
-    else { location.hash = '#/today'; return; }
+    else { location.hash = '#/home'; return; }
   } catch (e) {
     main().innerHTML = msg('error', e.message).s;
   }
@@ -175,6 +196,7 @@ function apptActions(a) {
   if (isDoctor() && a.doctor_id === ME.user.doctor_id && open) main.push(html`<a class="btn small ${a.status === 'checked_in' ? 'primary' : ''}" href="#/consult/${a.patient_id}?appt=${a.appointment_id}">${t('consult.start')}</a>`);
   if (open) (a.status === 'checked_in' && !isDoctor() ? main : more).push(b('complete', t('act.complete')));
   if (open) more.push(b('reschedule', t('act.reschedule')));
+  more.push(b('history', t('act.history')));
   if (a.status === 'booked') more.push(b('no_show', t('act.noshow')));
   if (open) more.push(b('cancel', t('act.cancel'), 'danger'));
   if (a.status === 'cancelled' || a.status === 'no_show') main.push(b('restore', t('act.restore')));
@@ -187,6 +209,7 @@ function wireApptActions(appts) {
       const act = btn.dataset.act;
       if (act === 'cancel') return cancelDialog(a);
       if (act === 'reschedule') return bookDialog({ appointment: a });
+      if (act === 'history') return moreViews.historyDialog(a);
       try {
         await api('POST', `/api/clinic/appointments/${a.appointment_id}/status`, { action: act });
         toast(t(`done.${act}`, { name: pick(a.patient_name, a.patient_name_ar) }));
@@ -250,6 +273,7 @@ function bookDialog({ date = ymd(), walkIn = false, appointment = null, patient 
         <div class="field"><label for="bdur">${t('duration')}</label><select id="bdur" name="duration_min">${[10, 15, 20, 30, 45, 60].map((m) => html`<option value="${m}" ${(a ? a.duration_min : 15) === m ? raw('selected') : ''}>${m} ${t('min')}</option>`)}</select></div>`}
       </div>
       <div class="field"><label for="breason">${t('reason')}</label><input id="breason" name="reason" type="text" maxlength="200" value="${a ? a.reason || '' : ''}"></div>
+      ${a ? html`<div class="field"><label for="bchange">${t('hist.why')}</label><input id="bchange" name="change_reason" type="text" maxlength="200" aria-describedby="bchange-h"><span class="hint" id="bchange-h">${t('hist.why.hint')}</span></div>` : ''}
       <p class="hint">${walkIn ? t('walkin.hint') : t('book.hint')}</p>
       <div id="bf-err"></div>
     </form>`,
@@ -288,6 +312,7 @@ function bookDialog({ date = ymd(), walkIn = false, appointment = null, patient 
       const body = { doctor_id: Number(f.doctor_id), reason: f.reason };
       if (!walkIn) { body.starts_at = `${f.date} ${f.time}`; body.duration_min = Number(f.duration_min); }
       if (a) {
+        body.change_reason = f.change_reason;
         await api('PATCH', `/api/clinic/appointments/${a.appointment_id}`, body);
         dlg.close(); toast(t('done.reschedule')); route(); return;
       }
@@ -413,8 +438,13 @@ async function viewPatient(id) {
     <div class="record-grid">
       <section aria-labelledby="hist-h">
         <div class="section-title"><h2 id="hist-h">${t('history.h')}</h2></div>
-        ${r.visits === null ? msg('info', t('history.desk'))
-    : r.visits.length ? r.visits.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}
+        ${r.visits !== null && isDoctor() ? html`<div class="chips" role="radiogroup" aria-label="${t('filter.h')}" style="margin-bottom:.8rem">
+          <label><input type="radio" name="hf" value="" checked> ${t('filter.visits')}</label>
+          <label><input type="radio" name="hf" value="all"> ${t('filter.alltests')}</label>
+          ${ME.lists.order_types.map((o) => html`<label><input type="radio" name="hf" value="${o.code}"> ${pick(o.label, o.label_ar)}</label>`)}
+        </div>` : ''}
+        <div id="hist-body">${r.visits === null ? msg('info', t('history.desk'))
+    : r.visits.length ? r.visits.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}</div>
       </section>
       <aside aria-label="${t('patient.side')}">
         <section class="card" aria-labelledby="prof-h">
@@ -446,10 +476,21 @@ async function viewPatient(id) {
       </aside>
     </div>`.s;
 
+  const histHtml = $('#hist-body').innerHTML;
+  const refresh = () => route();
+  const allOrders = (r.visits || []).flatMap((v) => v.orders || []);
+  if (r.visits) moreViews.wireOrders($('#hist-body'), allOrders, refresh);
+  $$('[name=hf]').forEach((x) => { x.onchange = async () => {
+    const el = $('#hist-body');
+    if (!x.value) { el.innerHTML = histHtml; moreViews.wireOrders(el, allOrders, refresh); wirePrint(); return; }
+    el.innerHTML = html`<p class="muted">…</p>`.s;
+    try { await moreViews.recordPanel(el, p.patient_id, x.value === 'all' ? '' : x.value); } catch (e) { el.innerHTML = msg('error', e.message).s; }
+  }; });
   if ($('#p-book')) $('#p-book').onclick = () => bookDialog({ patient: { patient_id: p.patient_id, name: p.name, name_ar: p.name_ar, mrn: p.mrn } });
   if ($('#prof-edit')) $('#prof-edit').onclick = () => editProfile(p, prof);
   if ($('#p-login')) $('#p-login').onclick = () => patientLogin(p);
-  $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=clinic&lang=${lang}`, '_blank'); });
+  function wirePrint() { $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=clinic&lang=${lang}`, '_blank'); }); }
+  wirePrint();
   // A revoke takes effect at once: poll quietly while a shared record is open.
   if (shared) {
     route.timer = setInterval(async () => {
@@ -472,7 +513,8 @@ function visitCard(v) {
       ${v.status === 'draft' ? tag('draft', t('status.draft'), icon.edit) : tag('final', t('status.final'), icon.check)}
       ${v.shared ? tag('shared', t('shared.from', { clinic: pick(v.clinic_name, v.clinic_name_ar) }), icon.share) : ''}
     </header>
-    <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${v.doctor_specialty} · ${pick(v.clinic_name, v.clinic_name_ar)}</p>
+    <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)}${v.doctor_specialty ? ` · ${pick(v.doctor_specialty, v.doctor_specialty_ar)}` : ''} · ${pick(v.clinic_name, v.clinic_name_ar)}</p>
+    ${moreViews.vitalsLine(v.vitals)}
     ${v.has_clinical ? html`<dl class="kv clinical">
       ${v.complaint ? html`<dt>${t('c.complaint')}</dt><dd>${v.complaint}</dd>` : ''}
       ${v.examination ? html`<dt>${t('c.exam')}</dt><dd>${v.examination}</dd>` : ''}
@@ -482,6 +524,8 @@ function visitCard(v) {
     ${v.shareable_summary ? html`<div class="summary"><div class="label">${icon.share}${t('c.summary')}</div><p>${v.shareable_summary}</p></div>` : ''}
     ${v.private_note ? html`<div class="private" style="margin-top:.7rem"><div class="label">${icon.lock}${t('c.private')}</div><p>${v.private_note}</p></div>` : ''}
     ${v.prescriptions.length ? rxTable(v.prescriptions) : ''}
+    ${moreViews.ordersSection(v.orders, { own: !v.shared && v.status === 'final' })}
+    ${moreViews.referralLines(v.referrals)}
     ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}${v.follow_up_reason ? ` — ${v.follow_up_reason}` : ''}</p>` : ''}
     ${!v.shared && isDoctor() ? html`<div class="row" style="margin-top:.8rem">
       ${v.status === 'draft' && v.doctor_id === ME.user.doctor_id ? html`<a class="btn small primary" href="#/visit/${v.visit_id}">${icon.edit}${t('draft.continue')}</a>` : ''}
@@ -536,13 +580,16 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
   const prof = r.profile || {};
   setTitle(t('consult.h'));
   const rx = v && v.prescriptions.length ? v.prescriptions : [{}];
+  const ex = await moreViews.consultExtras(v);
   main().innerHTML = html`
     <div class="page-head"><div><h1>${t('consult.h')}${v ? html` ${tag('draft', t('status.draft'), icon.edit)}` : ''}</h1>
       <p class="muted">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${ME.user.display_name}</p></div>
       <a class="btn" href="#/patient/${p.patient_id}">${t('consult.back')}</a></div>
     ${prof.allergies || prof.current_medications ? html`<div class="msg warn" role="note">${icon.alert}<div>${prof.allergies ? html`<b>${t('profile.allergies')}:</b> ${prof.allergies}` : ''}${prof.current_medications ? html`<br><b>${t('profile.meds')}:</b> ${prof.current_medications}` : ''}</div></div>` : ''}
     <form id="cf" class="stack consult" novalidate style="margin-top:1rem">
+      ${ex.template}
       <div class="grid2"><div class="field"><label for="c-date">${t('c.date')}</label><input id="c-date" name="visit_date" type="date" max="${ymd()}" value="${v ? v.visit_date : ymd()}"></div></div>
+      ${ex.vitals}
       <div class="field"><label for="c-complaint">${t('c.complaint')}</label><textarea id="c-complaint" name="complaint" rows="2">${v?.complaint || ''}</textarea></div>
       <div class="field"><label for="c-exam">${t('c.exam')}</label><textarea id="c-exam" name="examination" rows="3">${v?.examination || ''}</textarea></div>
       <div class="field"><label for="c-dx">${t('c.diagnosis')} <span class="hint">(${t('c.needed.final')})</span></label><input id="c-dx" name="diagnosis" type="text" value="${v?.diagnosis || ''}"></div>
@@ -554,6 +601,9 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
         <div id="rx-rows"></div>
         <button type="button" class="btn small" id="rx-add" style="margin-top:.6rem">${icon.plus}${t('rx.add')}</button>
       </fieldset>
+
+      ${ex.orders}
+      ${ex.referral}
 
       <div class="field summary-field"><label for="c-sum">${icon.share} ${t('c.summary')} <span class="hint">(${t('c.needed.final')})</span></label>
         <textarea id="c-sum" name="shareable_summary" rows="3" aria-describedby="c-sum-h">${v?.shareable_summary || ''}</textarea>
@@ -572,6 +622,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
         </div>
       </fieldset>
 
+      ${ex.fee}
       <div id="cf-err"></div>
       <div class="row sticky-actions">
         <button type="submit" class="btn big" value="draft">${t('draft.save')}</button>
@@ -607,6 +658,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
   $$('[data-fu]').forEach((b) => { b.onclick = () => { $('#c-fu').value = addDays($('#c-date').value || ymd(), Number(b.dataset.fu)); }; });
 
   const form = $('#cf');
+  moreViews.wireConsultExtras(form, ex.orders0);
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const finalise = !!(ev.submitter && ev.submitter.value === 'final');
@@ -615,8 +667,10 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
     const body = {
       visit_date: f.visit_date, complaint: f.complaint, examination: f.examination, diagnosis: f.diagnosis, treatment_plan: f.treatment_plan,
       shareable_summary: f.shareable_summary, private_note: f.private_note, follow_up_due: f.follow_up_due, follow_up_reason: f.follow_up_reason,
-      prescriptions, finalise, appointment_id: appointmentId || undefined,
+      prescriptions, finalise, appointment_id: appointmentId || undefined, ...moreViews.readConsultExtras(form),
     };
+    // A medicine flagged earlier keeps its reason when the form is sent again.
+    prescriptions.forEach((x, i) => { const row = $$('.rx-row', rows)[i]; if (row && row.dataset.override) x.safety_override = row.dataset.override; });
     $$('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
     if (finalise) {
       const missing = [];
@@ -626,8 +680,16 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
       const ok = await confirmDialog({ title: t('final.confirm.h'), text: t('final.confirm'), ok: t('final.do') });
       if (!ok) return;
     }
+    const send = () => (v ? api('PUT', `/api/clinic/visits/${v.visit_id}`, body) : api('POST', `/api/clinic/patients/${p.patient_id}/visits`, body));
     try {
-      const out = v ? await api('PUT', `/api/clinic/visits/${v.visit_id}`, body) : await api('POST', `/api/clinic/patients/${p.patient_id}/visits`, body);
+      let out;
+      try { out = await send(); } catch (e) {
+        if (e.code !== 'drug_warning') throw e;
+        const reasons = await moreViews.drugWarningDialog(e.data.warnings, prescriptions);
+        if (!reasons) return;
+        for (const [i, why] of Object.entries(reasons)) { prescriptions[i].safety_override = why; const row = $$('.rx-row', rows)[i]; if (row) row.dataset.override = why; }
+        out = await send();
+      }
       toast(finalise ? t('done.final') : t('done.draft'));
       const target = finalise ? `#/patient/${p.patient_id}` : `#/visit/${out.visit_id}`;
       if (location.hash === target) route(); else location.hash = target;

@@ -187,6 +187,14 @@ export const icon = {
   edit: I('<path d="M12 20h9M16.4 3.6a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/>'),
   globe: I('<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>'),
   trash: I('<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'),
+  camera: I('<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>'),
+  flask: I('<path d="M10 2v7.5L4.5 19A2 2 0 0 0 6.2 22h11.6a2 2 0 0 0 1.7-3L14 9.5V2M8.5 2h7M7 16h10"/>'),
+  chart: I('<path d="M3 3v18h18M18 17V9M13 17V5M8 17v-3"/>'),
+  money: I('<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/>'),
+  settings: I('<circle cx="12" cy="12" r="3"/><path d="M12 1v3M12 20v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M1 12h3M20 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
+  grid: I('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'),
+  ban: I('<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>'),
+  download: I('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>'),
   eye: I('<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>'),
 };
 
@@ -222,3 +230,97 @@ export function changePasswordDialog() {
     } catch (e) { showError(err, e); }
   };
 }
+
+// ---------------------------------------------------------------- images (US-6.7, US-6.8)
+// Images are never public URLs: they are fetched with the Bearer token and shown as blob: URLs,
+// so a copied link opens nothing and a revoked clinic loses them at once.
+async function authFetch(method, path, body, type) {
+  const headers = {};
+  const tok = session.get();
+  if (tok) headers.authorization = `Bearer ${tok}`;
+  if (type) headers['content-type'] = type;
+  let res;
+  try { res = await fetch(path, { method, headers, body }); } catch { const e = new Error(t('err.offline')); e.offline = true; throw e; }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const e = new Error((lang === 'ar' && data.ar) ? data.ar : (data.error || `Request failed (${res.status})`));
+    e.status = res.status; e.code = data.code;
+    if (res.status === 401 && data.code === 'auth') window.dispatchEvent(new CustomEvent('maak:signedout'));
+    throw e;
+  }
+  return res;
+}
+const blobCache = new Map();
+export async function apiBlob(path) {
+  if (blobCache.has(path)) return blobCache.get(path);
+  const url = URL.createObjectURL(await (await authFetch('GET', path)).blob());
+  blobCache.set(path, url);
+  return url;
+}
+export function forgetBlobs() { for (const u of blobCache.values()) URL.revokeObjectURL(u); blobCache.clear(); }
+window.addEventListener('maak:signedout', forgetBlobs);
+export async function apiUpload(path, blob) {
+  return (await authFetch('POST', path, blob, blob.type || 'image/jpeg')).json();
+}
+// Phone photos are large and often rotated: draw them upright onto a canvas no wider than `max`
+// pixels and re-encode as JPEG, so uploads stay well under the 3 MB limit.
+export async function shrink(file, max = 1600, quality = 0.82) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { return file; }
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  if (bmp.close) bmp.close();
+  return new Promise((res) => c.toBlob((b) => res(b || file), 'image/jpeg', quality));
+}
+// Fill every <img data-media="ID"> inside root with its image.
+export function loadMedia(root = document) {
+  $$('img[data-media]', root).forEach(async (img) => {
+    try { img.src = await apiBlob(`/api/media/${img.dataset.media}`); } catch {
+      const s = document.createElement('span'); s.className = 'small muted'; s.textContent = t('img.gone'); img.replaceWith(s);
+    }
+  });
+}
+// Thumbnails for an order's images; a click opens the full image in a dialog.
+export const mediaThumbs = (media, { removable = false } = {}) => (media && media.length ? html`<div class="thumbs">${media.map((m) => html`
+  <figure class="thumb"><button type="button" class="thumb-btn" data-open-media="${m.attachment_id}" aria-label="${t('img.open')}${m.caption ? `: ${m.caption}` : ''}">
+    <img data-media="${m.attachment_id}" alt="${m.caption || t('img.alt')}"></button>
+    <figcaption class="small muted">${m.source === 'patient' ? t('img.bypatient') : ''}${m.caption ? ` ${m.caption}` : ''}</figcaption>
+    ${removable ? html`<button type="button" class="btn small ghost" data-del-media="${m.attachment_id}">${icon.trash}${t('img.remove')}</button>` : ''}
+  </figure>`)}</div>` : '');
+export function wireMedia(root, { onRemoved } = {}) {
+  loadMedia(root);
+  $$('[data-open-media]', root).forEach((b) => {
+    b.onclick = async () => {
+      const src = await apiBlob(`/api/media/${b.dataset.openMedia}`).catch(() => null);
+      if (!src) return;
+      openDialog({ title: t('img.h'), wide: true, body: html`<img src="${src}" alt="${b.querySelector('img') ? b.querySelector('img').alt : t('img.alt')}" class="full-img">`, foot: html`<button type="button" class="btn primary" data-close>${t('close')}</button>` });
+    };
+  });
+  $$('[data-del-media]', root).forEach((b) => {
+    b.onclick = async () => {
+      if (!(await confirmDialog({ title: t('img.remove.h'), text: t('img.remove.text'), ok: t('img.remove'), danger: true }))) return;
+      try { await api('DELETE', `/api/media/${b.dataset.delMedia}`); toast(t('img.removed')); if (onRemoved) onRemoved(); } catch (e) { toast(e.message); }
+    };
+  });
+}
+// A camera/file button that attaches a photo to an order. `capture` opens the back camera on phones.
+export const attachButton = (orderId, label) => html`<label class="btn small attach-btn">${icon.camera}${label || t('img.attach')}<input type="file" accept="image/*" capture="environment" class="sr-only" data-attach="${orderId}"></label>`;
+export function wireAttach(root, onDone) {
+  $$('input[data-attach]', root).forEach((inp) => {
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      const lbl = inp.closest('label');
+      lbl.classList.add('busy'); lbl.setAttribute('aria-busy', 'true');
+      try { await apiUpload(`/api/orders/${inp.dataset.attach}/media`, await shrink(f)); toast(t('img.added')); if (onDone) onDone(); }
+      catch (e) { toast(e.message); }
+      finally { lbl.classList.remove('busy'); lbl.removeAttribute('aria-busy'); inp.value = ''; }
+    };
+  });
+}
+// Money in Egyptian pounds.
+export const money = (n) => (n === null || n === undefined || n === '' ? '—' : `${Number(n).toLocaleString(LOCALE(), { maximumFractionDigits: 2 })} ${t('egp')}`);
+// Notification bell with unread count, for both apps' top bars.
+export const bellButton = (n) => html`<a class="btn ghost bell" href="#/notifications" aria-label="${n ? t('notif.unread', { n }) : t('notif.h')}">${icon.bell}${n ? html`<span class="badge" aria-hidden="true">${n}</span>` : ''}</a>`;

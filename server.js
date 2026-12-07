@@ -180,10 +180,10 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   async function visitsFor(t, where, params) {
     const visits = await t.all(`
       SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
-             d.name AS doctor_name, d.name_ar AS doctor_name_ar, d.specialty AS doctor_specialty,
+             d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
              vc.complaint, vc.examination, vc.diagnosis, vc.treatment_plan, pn.note AS private_note,
              (vc.visit_id IS NOT NULL) AS has_clinical
-      FROM visit v JOIN clinic c ON c.clinic_id = v.clinic_id JOIN doctor d ON d.doctor_id = v.doctor_id
+      FROM visit v JOIN clinic c ON c.clinic_id = v.clinic_id JOIN doctor d ON d.doctor_id = v.doctor_id LEFT JOIN specialty sp ON sp.specialty_id = d.specialty_id
       LEFT JOIN visit_clinical vc ON vc.visit_id = v.visit_id
       LEFT JOIN visit_private_note pn ON pn.visit_id = v.visit_id
       WHERE ${where} ORDER BY v.visit_date DESC, v.visit_id DESC`, params);
@@ -281,7 +281,11 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       out.clinic.doctors = await t.all('SELECT * FROM doctor WHERE clinic_id = @c ORDER BY doctor_id', { c: req.user.clinic_id });
     }
     if (req.user.patient_id) out.patient = await t.get('SELECT * FROM patient WHERE patient_id = @p', { p: req.user.patient_id });
-    out.lists = { cancel_reasons: CANCEL_REASONS, routes: ROUTES };
+    out.lists = { cancel_reasons: CANCEL_REASONS, routes: ROUTES,
+      specialties: await t.all('SELECT specialty_id, code, label, label_ar FROM specialty ORDER BY label'),
+      order_types: await t.all('SELECT * FROM order_type ORDER BY sort') };
+    if (req.user.clinic_id) out.owner = (await t.get('SELECT maak_is_owner() AS o')).o;
+    out.unread = (await t.get('SELECT count(*)::int AS n FROM notification WHERE read_at IS NULL')).n;
     return out;
   });
 
@@ -789,7 +793,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const c = await t.get('SELECT name, name_ar, area, phone FROM clinic WHERE clinic_id = @c', { c: v.clinic_id });
     return {
       visit_id: v.visit_id, visit_date: v.visit_date, diagnosis: v.diagnosis, follow_up_due: v.follow_up_due,
-      patient: p, clinic: c, doctor: { name: v.doctor_name, name_ar: v.doctor_name_ar, specialty: v.doctor_specialty }, prescriptions: v.prescriptions,
+      patient: p, clinic: c, doctor: { name: v.doctor_name, name_ar: v.doctor_name_ar, specialty: v.doctor_specialty, specialty_ar: v.doctor_specialty_ar }, prescriptions: v.prescriptions,
       orders: v.orders.filter((o) => o.type_code !== 'operation')
         .map((o) => ({ type_code: o.type_code, type_label: o.type_label, type_label_ar: o.type_label_ar, name: o.name, body_site: o.body_site, urgent: o.urgent, instructions: o.instructions })),
     };

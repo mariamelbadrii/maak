@@ -47,6 +47,37 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
 3. **Provision**: approval creates the clinic, its medical director and the first login in one transaction, and shows the password **once**, to be given by phone on the facility's registered number. That person signs in at `/signin/` and changes it. The admin can then add more doctors (syndicate number required) and front-desk accounts.
 4. The new clinic starts empty and, like every clinic, sees only its own patients (Row Level Security). The platform admin **cannot open any patient record**; the application table is invisible to every clinic role.
 
+## Orders, results, fees and the rest (version 4)
+
+- **Orders.** In a consultation a doctor orders lab tests (تحاليل), imaging (أشعة, with the body part), ECG (رسم قلب), echo (إيكو), or records an operation already done (عملية). They print on the same sheet as the prescription.
+- **Results and images.**
+  - A result is filed against the order it answers. A photo or scan sits on that same order.
+  - On a phone the doctor's attach button opens the camera.
+  - The front desk can attach a paper result to an order without seeing the consultation.
+  - The patient can add their own result photo, or remove an image.
+- **History by type.** The record can be filtered to consultations, all tests and imaging, or one type, newest first.
+- **Consultation.** A template per specialty (tap an option to write it in), vital signs, a referral to another specialty, and a warning when a medicine matches a recorded allergy or was prescribed in the last 90 days. The warning is a name match, not a drug-interaction database.
+- **Sharing only part of the record.** For each clinic with access, the patient chooses which of these it sees: prescriptions, tests ordered, results and images, allergies and medicines. Consultation summaries are always shared; to share nothing, the patient revokes access.
+- **Fees.**
+  - Each clinic sets its first-visit (كشف) and follow-up (إعادة) fee.
+  - The fee is recorded when the doctor finalises.
+  - The front desk marks it paid and issues a numbered receipt.
+  - Fees are never shared with another clinic.
+- **Screens for each role.**
+  - A dashboard for each role.
+  - Reports: takings, patients seen, and missed follow-ups.
+  - Blocked time for leave; booking into it is refused.
+  - Every appointment move is recorded with its reason.
+  - A notification centre with an unread count.
+- **Self-service.**
+  - A clinic's owner adds staff logins and sets the clinic's specialty and fees. The specialty comes from a controlled list, also used for doctors and referrals.
+  - A patient can find clinics by specialty.
+  - A patient can download their record as a PDF, through the browser's "Save as PDF".
+  - Anyone can reset a forgotten password by email.
+  - The platform admin sees an append-only audit trail of changes.
+- **US-5.4 (no code needed).** *As a patient, when a clinic asks to see my record, I want to approve or reject that request myself, so that no clinic sees my history without my say.* A clinic that enters a valid code creates only a pending request. It sees nothing until the patient approves in the app (`maak_decide_request`, which only that patient can run). The patient can revoke at any time.
+- **Operations in the data model.** An operation is a `clinic_order` with `type_code = 'operation'` and a `performed_on` date. It is not a separate table.
+
 ## The full journey (about 5 minutes)
 
 1. **Register and book (front desk).**
@@ -137,6 +168,18 @@ All in `schema.sql`. The application applies and versions it on start.
 | `access_request` | Pending / approved / rejected |
 | `access_grant` | Active or revoked. A unique index allows only one active grant per patient and clinic |
 | `access_log` | Opened record / viewed shared history / requested access |
+| `specialty` | The controlled list of specialties, used by `clinic`, `doctor`, `consult_template` and `referral` |
+| `order_type`, `clinic_order` | Lab, imaging, ECG, echo, operation; one row per order on a visit (urgent flag, body part, instructions, operation date) |
+| `order_result` | One result per order (value, report, abnormal), filed by the ordering clinic |
+| `order_attachment` | Image bytes (JPEG/PNG, checked by their first bytes), `source` = `clinic` or `patient`, enforced by policy |
+| `consult_template`, `template_field` | Pick-lists per specialty that fill the consultation form |
+| `visit_vitals`, `referral` | Vital signs; referral to a specialty with a reason |
+| `visit_charge`, `receipt` | The fee for a visit (first / follow-up, paid) and its numbered receipt. Readable only by the clinic (and the patient's own receipts) |
+| `doctor_block`, `appointment_change` | Blocked time; each move of an appointment, with who, when and why |
+| `notification` | Per-user notifications, written by database triggers |
+| `grant_scope` | Which categories a clinic with access may see; no rows means the whole record |
+| `password_reset` | SHA-256 of each single-use reset token, 30-minute expiry. No application-role access at all |
+| `audit_event` | Who inserted, changed or deleted which row, written by triggers on 18 tables; updates and deletes are refused |
 
 **Double booking.** Booking takes a per-doctor transaction lock (`pg_advisory_xact_lock`), then checks for overlapping open appointments inside the same transaction. Two simultaneous bookings for one doctor cannot both succeed. Walk-ins join the queue without a slot.
 
@@ -205,8 +248,29 @@ Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
 - **Codes.** After 5 wrong codes the clinic is locked out (HTTP 429). An expired code is refused.
 - **Appointments.** Cancelling needs a reason and records who cancelled. A freed slot can be booked again; a cancelled appointment cannot be rescheduled. A walk-in joins the queue. The overdue follow-up is listed; outcome and rebooking work. Another clinic cannot touch the appointment.
 - **Explorer.** It is examiner-only and read-only, and never shows password hashes or tokens. "Run as" applies RLS.
+- **Version 4.**
+  - A clinic the patient shared with sees the orders, results and images, but never the clinical note.
+  - After a revoke, that clinic cannot fetch the image bytes, nor the allergies and medicines.
+  - The front desk gets 403 or nothing from every order, result and image route, and reads none of those tables.
+  - An image's source (`clinic` or `patient`) cannot be forged in either direction.
+  - With a scope of only "visits", prescriptions, orders, results and the profile are hidden. No scope rows means everything is shared.
+  - A reset link works once, expires, and signs out every session.
+  - Also tested: drug warnings, fees and receipts, notifications, the owner adding staff, blocked time, appointment history, and the audit trail being append-only.
 
-**Browser and accessibility:** `npm run test:browser` (`test/browser-journey.js`) drives the same journey through the real UI in Chromium, as three separate users. It also runs **axe-core against WCAG 2.0/2.1/2.2 A and AA** on 13 screens:
+**Browser and accessibility:** `npm run test:browser` runs `test/browser-journey.js` and `test/browser-v4.js`.
+
+The second script walks the version 4 demo:
+
+1. Dr. Hesham sees Ahmed's orders, results and images from both clinics.
+2. Ahmed revokes Shams, and the Nile items disappear for Shams.
+3. Ahmed issues a new code, Shams redeems it, Ahmed approves, and everything comes back.
+4. The front desk attaches a result without seeing the consultation.
+5. A consultation with an order, a result and a photo.
+6. Reports, the reset flow, the audit trail, Arabic, and phone width.
+
+It runs axe on 22 more screens. Result: **0 violations**.
+
+`test/browser-journey.js` drives the same journey through the real UI in Chromium, as three separate users. It also runs **axe-core against WCAG 2.0/2.1/2.2 A and AA** on 13 screens:
 
 - sign-in;
 - schedule;
@@ -241,15 +305,17 @@ Not done: a session with a real screen-reader user. Automated tools and the chec
 
 ## Known limitations
 
-- **No uploads.** The spec allowed this to be deferred, so there are no attachments, scans or lab files.
+- **Images are stored in the database** (`BYTEA`, 3 MB each, reduced on the phone before upload). That suits a demo; a real deployment would use object storage.
+- **Password reset.** There is no mail server. The reset link is shown on screen and labelled "in production this is emailed". This works only while demo accounts are enabled. It is never offered for admin or examiner accounts. The link works once, for 30 minutes, and resetting signs out every session. An administrator-approved reset exists behind `RESET_NEEDS_APPROVAL=1`; it is off and not in the interface.
+- **PDF.** "Download my record" opens a printable page; the browser's "Save as PDF" makes the file. This keeps Arabic text shaped correctly without a server-side PDF library.
 - **Session tokens.** Tokens are kept in the browser's `localStorage`. An HttpOnly cookie would be stronger against cross-site scripting. The risk is reduced because every page escapes all user text before display.
 - **Reminders.** They appear only inside the app; there is no SMS, email or push (out of scope). The patient sees them when they open the app.
 - **Language.** Clinical free text appears exactly as the clinician typed it and is not translated (out of scope). The interface is fully bilingual.
 - **Time zone.** It is fixed to Africa/Cairo for all clinics.
-- **Account management.** There are no screens to manage staff accounts. Staff are created by the seed or directly in the database, and there is no password reset for staff.
+- **Account management.** A clinic's owner manages its own staff. A non-owner's lost password is reset by the owner or by the email link.
 - **Revocation in an open page.** The API refuses access at once after a revoke. A Shams page that is already open notices within about 8 seconds.
 - **Free hosting.** The free Neon database pauses when idle, so the first request after a pause can take a few seconds.
-- **Prescriptions.** They are free text, with no drug database. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.
+- **Prescriptions.** They are free text, with no drug database. The allergy and duplicate warning is a match on the medicine's name, not an interaction check. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.
 - **Out of scope:** offline sync, OCR, AI, telemedicine, insurance, payments, pharmacy, labs, analytics, native apps, interoperability.
 
 ## Project layout
@@ -259,12 +325,15 @@ schema.sql            tables, constraints, Row Level Security policies, secured 
 db.js                 PostgreSQL (pg) or embedded PGlite; per-request "run as user" transactions; migrations
 auth.js               password hashing, sessions
 server.js             Express REST API, landing page, API index
+clinical.js           version 4 routes: orders, results, images, fees, reports, notifications, sharing scope, resets
+seed-reference.js     specialties, order types, consultation templates
+seed/media/           generated demo images (scripts/make-demo-media.js); not real patients
 explorer.js           /db read-only explorer with "run as user"
 seed.js, time.js      fictional demo data; clinic-time date helpers
 api/index.js          Vercel serverless entry point (vercel.json routes to it)
 public/shared.*       design system (colours, type, components), i18n engine, helpers
 public/i18n.js        English and Arabic interface text
-public/clinic/        clinic app and printable prescription
+public/clinic/        clinic app (more.js: version 4 screens), printable prescription and receipt
 public/patient/       patient app
 public/fonts/         IBM Plex Sans Arabic (Latin + Arabic), self-hosted
 test/                 API/database tests and the browser + accessibility journey

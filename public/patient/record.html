@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My record — Ma'ak</title>
+  <link rel="stylesheet" href="/shared.css">
+  <style>
+    body { background: #fff; }
+    .sheet { max-width: 50rem; margin: 0 auto; padding: 2rem 1.5rem; }
+    .head { border-bottom: 3px solid var(--primary); padding-bottom: .8rem; display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+    .head h1 { font-size: 1.4rem; color: var(--primary-ink); }
+    section.visit { border-bottom: 1px solid #ccc; padding: 1rem 0; break-inside: avoid; }
+    h2 { font-size: 1.15rem; margin-top: 1.4rem; }
+    h3 { font-size: 1.02rem; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; }
+    dt { font-weight: 600; } dd { margin: 0; white-space: pre-wrap; }
+    .thumbs img { max-height: 12rem; width: auto; border: 1px solid #ccc; }
+    @page { margin: 14mm; }
+  </style>
+  <script type="module">
+    import { t, setLang, api, useSession, html, $, $$, fmtLong, fmtDate, pick, msg, icon, apiBlob } from '/shared.js';
+    const q = new URLSearchParams(location.search);
+    if (q.get('lang')) setLang(q.get('lang'));
+    useSession('patient');
+    try {
+      const r = await api('GET', '/api/me/record');
+      const p = r.patient, prof = r.profile || {};
+      document.title = `${t('p.tab.record')} — ${p.name}`;
+      $('#sheet').innerHTML = html`
+        <header class="head"><div><h1>${pick(p.name, p.name_ar)}</h1><p class="ltr">${p.mrn}</p></div>
+          <div><p>${t('rec.printed', { date: fmtLong(new Date().toISOString().slice(0, 10)) })}</p>${p.date_of_birth ? html`<p>${t('dob')}: ${fmtDate(p.date_of_birth)}</p>` : ''}</div></header>
+        <h2>${t('profile.h')}</h2>
+        <dl><dt>${t('profile.allergies')}</dt><dd>${prof.allergies || t('none.recorded')}</dd>
+          <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
+          <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd></dl>
+        <h2>${t('p.visits')}</h2>
+        ${r.visits.map((v) => html`<section class="visit"><h3>${fmtLong(v.visit_date)} — ${pick(v.clinic_name, v.clinic_name_ar)}</h3>
+          <p class="small">${pick(v.doctor_name, v.doctor_name_ar)}</p>
+          <dl>${v.diagnosis ? html`<dt>${t('c.diagnosis')}</dt><dd>${v.diagnosis}</dd>` : ''}
+            ${v.shareable_summary ? html`<dt>${t('c.summary')}</dt><dd>${v.shareable_summary}</dd>` : ''}
+            ${v.treatment_plan ? html`<dt>${t('c.plan')}</dt><dd>${v.treatment_plan}</dd>` : ''}
+            ${v.vitals && v.vitals.bp_systolic ? html`<dt>${t('vit.bp')}</dt><dd class="ltr">${v.vitals.bp_systolic}/${v.vitals.bp_diastolic || '?'}</dd>` : ''}
+            ${v.prescriptions.length ? html`<dt>${t('rx.h')}</dt><dd>${v.prescriptions.map((x) => `${x.drug}${x.dose ? ` — ${x.dose}` : ''}${x.frequency ? `, ${x.frequency}` : ''}${x.duration ? `, ${x.duration}` : ''}`).join('\n')}</dd>` : ''}
+            ${(v.orders || []).map((o) => html`<dt>${pick(o.type_label, o.type_label_ar)}</dt><dd><b>${o.name}</b>${o.body_site ? ` — ${o.body_site}` : ''}${o.result_value ? `\n${o.result_value}` : ''}${o.result_report ? `\n${o.result_report}` : ''}
+              ${o.media && o.media.length ? html`<div class="thumbs">${o.media.map((m) => html`<img data-media="${m.attachment_id}" alt="${m.caption || t('img.alt')}">`)}</div>` : ''}</dd>`)}
+          </dl></section>`)}
+        <p class="small muted" style="margin-top:2rem">${t('print.footer')}</p>
+        <p class="no-print" style="margin-top:1.5rem"><button class="btn primary" id="print" type="button">${icon.download}${t('p.download.save')}</button></p>
+        <p class="no-print small muted">${t('p.download.hint')}</p>`.s;
+      await Promise.all($$('img[data-media]').map(async (img) => { try { img.src = await apiBlob(`/api/media/${img.dataset.media}`); } catch { img.remove(); } }));
+      $('#print').onclick = () => window.print();
+    } catch (e) {
+      $('#sheet').innerHTML = msg('error', e.message).s;
+    }
+  </script>
+</head>
+<body>
+  <main class="sheet" id="sheet"><p>…</p></main>
+</body>
+</html>

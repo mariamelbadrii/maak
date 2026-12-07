@@ -62,15 +62,22 @@ function shell() {
     <h1>${t('ad.title')}</h1><p class="small muted">${ME.display_name} · ${t('ad.nopatients')}</p>
     <div class="tabbar" role="tablist" aria-label="${t('ad.title')}">
       <button type="button" role="tab" id="t-apps" aria-controls="main" aria-selected="${tab === 'apps'}">${t('ad.apps')} <span id="cnt"></span></button>
-      <button type="button" role="tab" id="t-clinics" aria-controls="main" aria-selected="${tab === 'clinics'}">${t('ad.clinics')}</button></div>
+      <button type="button" role="tab" id="t-clinics" aria-controls="main" aria-selected="${tab === 'clinics'}">${t('ad.clinics')}</button>
+      <button type="button" role="tab" id="t-audit" aria-controls="main" aria-selected="${tab === 'audit'}">${t('ad.audit')}</button></div>
     <main id="main" tabindex="-1" role="tabpanel"></main></div>`.s;
   $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); shell(); };
   $('#chpw').onclick = changePasswordDialog;
   $('#out').onclick = async () => { try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ } session.set(null); ME = null; start(); };
   $('#t-apps').onclick = () => { tab = 'apps'; shell(); };
   $('#t-clinics').onclick = () => { tab = 'clinics'; shell(); };
-  $$('[role=tab]').forEach((b) => { b.onkeydown = (e) => { if (['ArrowLeft', 'ArrowRight'].includes(e.key)) { tab = tab === 'apps' ? 'clinics' : 'apps'; shell(); $(`#t-${tab}`).focus(); } }; });
-  if (tab === 'apps') showApps(); else showClinics();
+  $('#t-audit').onclick = () => { tab = 'audit'; shell(); };
+  const TABS = ['apps', 'clinics', 'audit'];
+  $$('[role=tab]').forEach((b) => { b.onkeydown = (e) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    const d = (e.key === 'ArrowRight') === (document.dir !== 'rtl') ? 1 : -1;
+    tab = TABS[(TABS.indexOf(tab) + d + TABS.length) % TABS.length]; shell(); $(`#t-${tab}`).focus();
+  }; });
+  if (tab === 'apps') showApps(); else if (tab === 'clinics') showClinics(); else showAudit();
 }
 
 const facts = (rows) => html`<dl class="facts">${rows.filter(([, v]) => v).map(([k, v, ltr]) => html`<div><dt>${k}</dt><dd ${ltr ? html`dir="ltr"` : ''}>${v}</dd></div>`)}</dl>`;
@@ -172,20 +179,34 @@ function addStaff(clinicId, clinicName) {
       <div class="field"><label for="a-email">${t('j.cemail')}</label><input id="a-email" name="email" type="email" dir="ltr" required autocomplete="off"></div>
       <div id="docf" class="stack">
         <div class="field"><label for="a-syn">${t('j.dsyn')}</label><input id="a-syn" name="syndicate_no" dir="ltr" required></div>
-        <div class="field"><label for="a-spec">${t('j.dspec')}</label><input id="a-spec" name="specialty"></div></div>
+        <div class="field"><label for="a-spec">${t('set.spec')}</label><select id="a-spec" name="specialty_id"><option value="">—</option></select></div></div>
       <div id="af-err"></div></form>`,
     foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="af" class="btn primary">${t('ad.add')}</button>`,
   });
   const f = $('#af', dlg);
+  api('GET', '/api/specialties').then((list) => { for (const x of list) { const o = document.createElement('option'); o.value = x.specialty_id; o.textContent = pick(x.label, x.label_ar); $('#a-spec', dlg).append(o); } }).catch(() => {});
   const sync = () => { $('#docf', dlg).hidden = f.elements.role.value !== 'doctor'; };
   [...f.elements.role].forEach((r) => { r.onchange = sync; });
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const d = formData(f);
-    if (d.role !== 'doctor') { delete d.syndicate_no; delete d.specialty; }
+    if (d.role !== 'doctor') { delete d.syndicate_no; delete d.specialty_id; }
     try {
       const r = await api('POST', `/api/admin/clinics/${clinicId}/staff`, d);
       showLogin1(clinicName, r.login, () => showClinics());
     } catch (e) { showError($('#af-err', dlg), e); }
   };
+}
+
+// US-7.6: who changed what, and when. Append-only; the platform admin reads it, nobody can edit it.
+async function showAudit() {
+  const main = $('#main');
+  let list;
+  try { list = await api('GET', '/api/admin/audit'); } catch (e) { return showError(main, e); }
+  main.innerHTML = html`<p class="muted">${t('ad.audit.lead')}</p>
+    ${list.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data"><caption class="sr-only">${t('ad.audit')}</caption>
+      <thead><tr><th scope="col">${t('ad.audit.when')}</th><th scope="col">${t('ad.audit.who')}</th><th scope="col">${t('ad.audit.what')}</th><th scope="col">${t('ad.audit.table')}</th><th scope="col">${t('ad.audit.row')}</th></tr></thead>
+      <tbody>${list.map((e) => html`<tr><td class="ltr">${e.at_local}</td><td>${e.display_name || '—'}${e.role ? html` <span class="small muted">(${t(`si.${e.role}`)})</span>` : ''}</td>
+        <td>${t(`ad.audit.${e.action}`)}</td><td><code dir="ltr">${e.table_name}</code></td><td class="ltr">${e.row_id || ''}</td></tr>`)}</tbody></table></div>`
+    : html`<div class="card empty" style="margin-top:1rem">${t('ad.audit.none')}</div>`}`.s;
 }

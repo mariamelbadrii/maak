@@ -119,6 +119,20 @@ module.exports = function register(ctx) {
     if (!r.changes) throw notFound('Image not found', 'الصورة غير موجودة');
   });
 
+  route('get', '/api/clinic/orders', ['doctor'], 'Doctor: my clinic’s tests and imaging from the last 120 days, results still waiting first.', async (req, t) => {
+    const rows = await t.all(`
+      SELECT o.*, ot.label AS type_label, ot.label_ar AS type_label_ar, v.patient_id, p.name AS patient_name, p.name_ar AS patient_name_ar, p.mrn,
+             r.value AS result_value, r.report AS result_report, r.abnormal AS result_abnormal, r.recorded_on AS result_on, (r.order_id IS NOT NULL) AS has_result
+      FROM clinic_order o JOIN order_type ot ON ot.code = o.type_code JOIN visit v ON v.visit_id = o.visit_id JOIN patient p ON p.patient_id = v.patient_id
+      LEFT JOIN order_result r ON r.order_id = o.order_id
+      WHERE v.clinic_id = @c AND o.type_code <> 'operation' AND o.ordered_on >= @since
+      ORDER BY (r.order_id IS NOT NULL), o.urgent DESC, o.ordered_on DESC LIMIT 100`, { c: req.user.clinic_id, since: addDays(ymd(), -120) });
+    const media = rows.length ? await t.all(`SELECT attachment_id, order_id, content_type, byte_size, caption, source FROM order_attachment WHERE order_id = ANY(@o::int[]) ORDER BY attachment_id`,
+      { o: `{${rows.map((o) => o.order_id).join(',')}}` }) : [];
+    for (const o of rows) o.media = media.filter((m) => m.order_id === o.order_id);
+    return rows;
+  });
+
   route('get', '/api/clinic/desk/orders', ['assistant'], 'Front desk: tests ordered at my clinic (what, for whom, when, whether a result is in) so paper results can be attached. No clinical content.', async (req, t) =>
     t.all('SELECT * FROM maak_desk_orders()'));
 
