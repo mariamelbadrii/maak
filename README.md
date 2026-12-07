@@ -63,7 +63,7 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
   - The front desk can attach a paper result to an order without seeing the consultation.
   - The patient can add their own result photo, or remove an image.
 - **History by type.** The record can be filtered to consultations, all tests and imaging, or one type, newest first.
-- **Consultation.** A template per specialty (tap an option to write it in), vital signs, a referral to another specialty, and a warning when a medicine matches a recorded allergy or was prescribed in the last 90 days. The warning is a name match, not a drug-interaction database.
+- **Consultation.** A template per specialty (tap an option to write it in), vital signs, a referral to another specialty, and a warning when a medicine matches a recorded allergy or was prescribed in the last 90 days. It checks the recorded allergen against the drug's ingredients and class in the national register, using a small hand-written set of known patterns; it is not a drug-interaction database.
 - **Sharing only part of the record.** For each clinic with access, the patient chooses which of these it sees: prescriptions, tests ordered, results and images, allergies and medicines. Consultation summaries are always shared; to share nothing, the patient revokes access.
 - **Fees.**
   - Each clinic sets its first-visit (كشف) and follow-up (إعادة) fee.
@@ -196,7 +196,7 @@ All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` 
     - The desk reads and adds allergies.
     - Only doctors and the patient read conditions and medicines.
     - The rules are enforced by RLS, through the same rule functions the profile already used.
-- **The allergy check (US-3.5)** is a **class and ingredient match against the national drug register, not a licensed interaction database**. The screens say so.
+- **The allergy check (US-3.5)** checks the recorded allergen against the drug's ingredients and class, with a small set of known patterns. It is **not** a licensed interaction database, and the screens say so. Coverage ends where the pattern lists in `reference-clinical.js` end; see *Known limitations*.
   - Ingredients are split on `+` with parenthesised synonyms kept. So Augmentin (amoxicillin + clavulanic acid) matches a penicillin allergy by class.
   - The doctor can override with a reason, and the reason is stored on the prescription line.
   - Demo: prescribe Augmentin to **Fatma Hassan** (penicillins, moderate) or to **Hanan Fekry** (penicillins, severe: anaphylaxis).
@@ -235,7 +235,7 @@ All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` 
   - The seed has three facilities (Maadi, Heliopolis, Manial). Inventing clinics in Nasr City, Zamalek, Dokki, New Cairo and 6th of October only to give them coordinates would add empty facilities.
   - Patients have no address column, so the list of districts has nowhere to go. No column was added for it.
 - **The catalogue records an item's default body site** (`default_site`, e.g. "Chest" for a chest X-ray) as well as `needs_site`. Ordering then needs one tap, not a typed body part.
-- **`order_type` has five kinds**: lab, imaging, ECG, echo, operation. So a patch test or a skin biopsy is filed as *lab*, and an endoscopy as *operation/procedure*.
+- **`order_type` is a coarse kind of order, not a clinical taxonomy.** It has five values: lab, imaging, ECG, echo, operation. So a patch test or a skin biopsy is filed as *lab*, and an endoscopy as *operation* (read: procedure). What is ordered is named by `order_catalogue`.
 
 ## Route names in the brief
 
@@ -332,7 +332,8 @@ All in `schema.sql`. The application applies and versions it on start.
 | `access_grant` | Active or revoked. A unique index allows only one active grant per patient and clinic |
 | `access_log` | Opened record / viewed shared history / requested access |
 | `specialty` | The controlled list of specialties, used by `clinic`, `doctor`, `consult_template` and `referral` |
-| `order_type`, `clinic_order` | Lab, imaging, ECG, echo, operation; one row per order on a visit (urgent flag, body part, instructions, operation date) |
+| `order_catalogue`, `catalogue_specialty` | What can be ordered (51 items, English and Arabic), with its kind, default body site, whether every specialty sees it, and which specialties see it first. Reference data: everyone signed in reads it; nobody writes it at runtime |
+| `order_type`, `clinic_order` | The coarse kind of order (lab, imaging, ECG, echo, operation — not a clinical taxonomy; *operation* also covers procedures such as endoscopy); one row per order on a visit (urgent flag, body part, instructions, operation date) |
 | `order_result` | One result per order (value, report, abnormal), filed by the ordering clinic |
 | `order_attachment` | Image bytes (JPEG/PNG, checked by their first bytes), `source` = `clinic` or `patient`, enforced by policy |
 | `consult_template`, `template_field` | Pick-lists per specialty that fill the consultation form |
@@ -486,7 +487,7 @@ Not done: a session with a real screen-reader user. Automated tools and the chec
 - **Account management.** The clinic administrator manages its own staff. Anyone else's lost password is reset by the administrator or by the email link.
 - **Revocation in an open page.** The API refuses access at once after a revoke. A Shams page that is already open notices within about 8 seconds.
 - **Free hosting.** The free Neon database pauses when idle, so the first request after a pause can take a few seconds.
-- **Prescriptions.** They are free text, with no drug database. The allergy and duplicate warning is a match on the medicine's name, not an interaction check. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.
+- **Prescriptions.** A line can be picked from the Egyptian drug register or typed. The allergy warning checks the recorded allergen against the drug's ingredients and class, using a small hand-written set of known patterns. That covers 16 drug classes (penicillins, cephalosporins, carbapenems, sulfonamides, NSAIDs, salicylates, macrolides, quinolones, tetracyclines, aminoglycosides, opioids, iodinated contrast, amide local anaesthetics, ACE inhibitors, nitroimidazoles, aromatic anticonvulsants) and 23 single drugs, and nothing outside those lists. An allergy typed as text, and the 90-day duplicate warning, are word matches. None of this is an interaction check. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.
 - **Out of scope:** offline sync, OCR, AI, telemedicine, insurance, payments, pharmacy, labs, analytics, native apps, interoperability.
 
 ## Project layout
