@@ -254,7 +254,8 @@ module.exports = function register(ctx) {
                               FROM visit_charge WHERE clinic_id = @c`, { c, d: today });
     const requests = (await t.get(`SELECT count(*)::int AS n FROM access_request WHERE clinic_id = @c AND status = 'pending'`, { c })).n;
     // Counts every staff role may see: appointments are clinic data, not clinical content.
-    const walkins = (await t.get(`SELECT count(*)::int AS n FROM appointment WHERE clinic_id = @c AND substr(starts_at, 1, 10) = @d AND is_walk_in AND status = 'checked_in'`, { c, d: today })).n;
+    const wk = await t.get(`SELECT count(*) FILTER (WHERE status = 'checked_in')::int AS waiting, count(*) FILTER (WHERE status <> 'cancelled')::int AS today
+                            FROM appointment WHERE clinic_id = @c AND substr(starts_at, 1, 10) = @d AND is_walk_in`, { c, d: today });
     const docs = await t.get(`SELECT count(*)::int AS total,
         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = d.doctor_id AND substr(a.starts_at, 1, 10) = @d AND a.status <> 'cancelled')
                            AND NOT EXISTS (SELECT 1 FROM doctor_block b WHERE b.doctor_id = d.doctor_id AND b.starts_at <= @now AND b.ends_at > @now))::int AS "in"
@@ -266,7 +267,7 @@ module.exports = function register(ctx) {
                                   GROUP BY 1`, { c, f: from, d: today, doc: req.user.doctor_id });
     const week = Array.from({ length: 7 }, (_, i) => { const day = addDays(from, i); return { day, n: (seenRows.find((r) => r.day === day) || {}).n || 0 }; });
     const out = { date: today, appointments: a, follow_ups: f, fees, access_requests_pending: requests,
-      walkins_waiting: walkins, doctors: docs, week, seen_week: week.reduce((x, d) => x + d.n, 0) };
+      walkins_waiting: wk.waiting, walkins_today: wk.today, doctors: docs, week, seen_week: week.reduce((x, d) => x + d.n, 0) };
     if (req.user.role === 'doctor') {
       out.my_today = (await t.get(`SELECT count(*) FILTER (WHERE status IN ('booked', 'checked_in'))::int AS left, count(*) FILTER (WHERE status = 'checked_in')::int AS waiting
                                    FROM appointment WHERE clinic_id = @c AND doctor_id = @doc AND substr(starts_at, 1, 10) = @d`, { c, doc: req.user.doctor_id, d: today }));

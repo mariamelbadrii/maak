@@ -15,18 +15,9 @@ const path = require('path');
 
 const SCHEMA = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
 const SCHEMA_VERSION = '4';
-// Changes made after version 4 went live. They are additive and guarded, so they run on every start
-// and never drop data: bumping SCHEMA_VERSION would erase what the instructor has typed in.
-const ADDITIVE = `
-ALTER TABLE clinic  ADD COLUMN IF NOT EXISTS address TEXT;
-ALTER TABLE patient ADD COLUMN IF NOT EXISTS national_id TEXT;
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'patient_national_id_check') THEN
-    ALTER TABLE patient ADD CONSTRAINT patient_national_id_check CHECK (national_id ~ '^[0-9]{14}$');
-  END IF;
-END $$;
-CREATE INDEX IF NOT EXISTS patient_national_id ON patient (national_id);
-`;
+// Changes made after version 4 went live: guarded and repeatable, run on every start (see the file).
+// Bumping SCHEMA_VERSION would erase what the instructor has typed in.
+const ADDITIVE = fs.readFileSync(path.join(__dirname, 'schema-additive.sql'), 'utf8');
 
 // Every table any version created; dropped when the schema version changes (demo data is re-seeded).
 const ALL_TABLES = ['audit_event', 'password_reset', 'notification', 'grant_scope', 'appointment_change', 'doctor_block',

@@ -3,7 +3,7 @@
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, ymd, addDays, daysBetween, fmtDate, fmtLong,
   fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog, bellButton,
-  typeKey, typeIcon, typeMark, place } from '/shared.js';
+  typeKey, typeIcon, typeMark, place, allergyStatus, allergyText, allergyBanner } from '/shared.js';
 import * as more from '/clinic/more.js';
 const moreViews = more; // `more` is also a local name in apptActions
 
@@ -11,7 +11,12 @@ useSession('clinic');
 let ME = null;          // { user, clinic: {…, doctors}, lists }
 const main = () => $('#main');
 const isDoctor = () => ME && ME.user.role === 'doctor';
-more.init({ main: () => $('#main'), me: () => ME, route: () => route(), setTitle: (s) => setTitle(s), isDoctor,
+// The signed-in person's name in the current language: a doctor's Arabic name comes from the doctor row.
+const myName = () => {
+  const doc = ME && ME.user.doctor_id ? ((ME.clinic && ME.clinic.doctors) || []).find((d) => d.doctor_id === ME.user.doctor_id) : null;
+  return doc ? pick(doc.name, doc.name_ar) : ME.user.display_name;
+};
+more.init({ myName, main: () => $('#main'), me: () => ME, route: () => route(), setTitle: (s) => setTitle(s), isDoctor,
   reloadMe: async () => { ME = await api('GET', '/api/auth/me'); }, refreshBell });
 async function refreshBell() {
   try { const n = await api('GET', '/api/me/notifications'); const b = $('.bell'); if (b) b.outerHTML = bellButton(n.unread).s; } catch { /* ignore */ }
@@ -71,7 +76,7 @@ function showApp() {
       <aside class="side">
         <div class="brand-block"><a class="brand" href="#/home"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a>
           <span class="role">${t(isDoctor() ? 'portal.doctor' : 'portal.desk')}</span></div>
-        <div class="user-card"><span class="initials" aria-hidden="true">${ini}</span><div><b>${ME.user.display_name}</b><span class="small">${spec}</span></div></div>
+        <div class="user-card"><span class="initials" aria-hidden="true">${ini}</span><div><b>${myName()}</b><span class="small">${spec}</span></div></div>
         <nav aria-label="${t('nav.label')}">
           <a href="#/home" data-nav="home">${icon.grid}${t('nav.home')}</a>
           <a href="#/today" data-nav="today">${icon.calendar}${t('nav.today')}</a>
@@ -93,9 +98,9 @@ function showApp() {
           ${langButton()}
           ${bellButton(ME.unread)}
           <details class="account" id="acct">
-            <summary class="btn ghost" aria-label="${t('acct.menu')}"><span class="initials-sm" aria-hidden="true">${ini}</span><span class="account-name">${ME.user.display_name}</span>${icon.down || ''}</summary>
+            <summary class="btn ghost" aria-label="${t('acct.menu')}"><span class="initials-sm" aria-hidden="true">${ini}</span><span class="account-name">${myName()}</span>${icon.down || ''}</summary>
             <div class="menu">
-              <div class="who"><b>${ME.user.display_name}</b><div class="small muted">${t(`role.${ME.user.role}`)} · ${spec}</div></div>
+              <div class="who"><b>${myName()}</b><div class="small muted">${t(`role.${ME.user.role}`)} · ${spec}</div></div>
               <button class="btn ghost" id="chpw" type="button">${icon.key}${t('pw.change')}</button>
             </div>
           </details>
@@ -204,6 +209,7 @@ async function viewToday(date) {
     : html`<p class="muted">${t('queue.none')}</p>`}</div>
       </section>` : ''}
     </div>`.s;
+  moreViews.layoutStrips(main());
   $('#pick-date').onchange = (e) => { if (e.target.value) location.hash = `#/today?date=${e.target.value}`; };
   $('#book').onclick = () => bookDialog({ date: date < ymd() ? ymd() : date });
   $('#walkin').onclick = () => bookDialog({ walkIn: true });
@@ -386,13 +392,29 @@ async function viewPatients(q) {
   if (q) await run(q);
 }
 
-const profileFields = (p = {}) => html`
-  <div class="grid2">
-    <div class="field"><label for="pf-all">${t('profile.allergies')}</label><textarea id="pf-all" name="allergies" rows="2">${p.allergies || ''}</textarea></div>
+// Allergy status first (three different facts), then the clinical fields, which only a doctor records:
+// the front desk cannot read them, so it does not write them either (the database refuses).
+const profileFields = (p = {}) => {
+  const st = allergyStatus(p);
+  return html`
+  <fieldset><legend>${t('profile.allergies')}</legend>
+    <div class="allergy-radios" role="radiogroup">
+      ${['none', 'recorded', 'unknown'].map((k) => html`<label class="check"><input type="radio" name="allergy_status" value="${k}" ${st === k ? raw('checked') : ''}> ${t(`allergy.st.${k}`)}</label>`)}
+    </div>
+    <div class="field" style="margin-top:.4rem"><label for="pf-all">${t('allergy.which')}</label><textarea id="pf-all" name="allergies" rows="2" aria-describedby="pf-all-h">${p.allergies || ''}</textarea>
+      <span class="hint" id="pf-all-h">${t('allergy.which.hint')}</span></div>
+  </fieldset>
+  ${!isDoctor() ? html`<p class="hint">${t('profile.desk.note')}</p>` : html`<div class="grid2">
     <div class="field"><label for="pf-chr">${t('profile.chronic')}</label><textarea id="pf-chr" name="chronic_conditions" rows="2">${p.chronic_conditions || ''}</textarea></div>
     <div class="field"><label for="pf-med">${t('profile.meds')}</label><textarea id="pf-med" name="current_medications" rows="2">${p.current_medications || ''}</textarea></div>
     <div class="field"><label for="pf-his">${t('profile.history')}</label><textarea id="pf-his" name="medical_history" rows="2">${p.medical_history || ''}</textarea></div>
-  </div>`;
+  </div>`}`;
+};
+// Typing an allergy picks "recorded" for you.
+function wireAllergy(root) {
+  const ta = $('#pf-all', root);
+  if (ta) ta.addEventListener('input', () => { if (ta.value.trim()) { const r = $('input[name=allergy_status][value=recorded]', root); if (r) r.checked = true; } });
+}
 
 async function viewRegister() {
   setTitle(t('register.h'));
@@ -411,6 +433,7 @@ async function viewRegister() {
       <div id="rf-err"></div>
       <div class="row"><button class="btn primary big" type="submit">${t('register.do')}</button><a class="btn" href="#/patients">${t('cancel')}</a></div>
     </form>`.s;
+  wireAllergy($('#rf'));
   $('#rf').onsubmit = async (ev) => {
     ev.preventDefault();
     const f = formData($('#rf'));
@@ -420,7 +443,7 @@ async function viewRegister() {
       if (f.phone.replace(/\D/g, '').length < 8) { $('#r-phone').setAttribute('aria-invalid', 'true'); throw new Error(t('err.phone')); }
       const r = await api('POST', '/api/clinic/patients', {
         name: f.name, name_ar: f.name_ar, phone: f.phone, date_of_birth: f.date_of_birth, sex: f.sex, email: f.email, national_id: f.national_id,
-        profile: { allergies: f.allergies, chronic_conditions: f.chronic_conditions, current_medications: f.current_medications, medical_history: f.medical_history },
+        profile: { allergy_status: f.allergy_status, allergies: f.allergies, chronic_conditions: f.chronic_conditions, current_medications: f.current_medications, medical_history: f.medical_history },
       });
       location.hash = `#/patient/${r.patient.patient_id}`;
       if (r.login) setTimeout(() => showPassword(r.patient, r.login), 100);
@@ -452,7 +475,7 @@ async function viewPatient(id) {
       <div>
         <h1>${nameHtml(p.name, p.name_ar)}</h1>
         <p class="sub"><span class="ltr">${p.mrn}</span>${p.sex ? ` · ${t(`sex.${p.sex}`)}` : ''}${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })} (${fmtDate(p.date_of_birth)})` : ''} · <span class="ltr">${p.phone}</span></p>
-        <p class="small muted">${t('home.clinic')}: ${p.home_clinic_name}${p.national_id ? html` · ${t('nid')}: <span class="ltr">${p.national_id}</span>` : ''}</p>
+        <p class="small muted">${t('home.clinic')}: ${pick(p.home_clinic_name, p.home_clinic_name_ar)}${p.national_id ? html` · ${t('nid')}: <span class="ltr">${p.national_id}</span>` : ''}</p>
       </div>
       <div class="row">
         ${shared ? tag('shared', t('shared.since', { date: fmtDate(r.access.since) }), icon.share) : ''}
@@ -461,7 +484,7 @@ async function viewPatient(id) {
       </div>
     </div>
     ${shared ? msg('info', t('shared.explain')) : ''}
-    ${prof.allergies ? html`<div class="msg warn" role="note" style="margin-top:1rem">${icon.alert}<div><b>${t('profile.allergies')}:</b> ${prof.allergies}</div></div>` : ''}
+    ${allergyBanner(prof)}
 
     <div class="record-grid">
       <section aria-labelledby="hist-h">
@@ -479,11 +502,13 @@ async function viewPatient(id) {
         <section class="card" aria-labelledby="prof-h">
           <div class="row"><h2 id="prof-h" style="flex:1">${t('profile.h')}</h2>${!shared ? html`<button class="btn small" type="button" id="prof-edit">${icon.edit}${t('edit')}</button>` : ''}</div>
           <dl class="kv stacked">
-            <dt>${t('profile.allergies')}</dt><dd>${prof.allergies || t('none.recorded')}</dd>
+            <dt>${t('profile.allergies')}</dt><dd>${allergyText(prof)}</dd>
+            ${prof.allergies_only || (!isDoctor()) ? '' : html`
             <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
             <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
-            <dt>${t('profile.history')}</dt><dd>${prof.medical_history || t('none.recorded')}</dd>
+            <dt>${t('profile.history')}</dt><dd>${prof.medical_history || t('none.recorded')}</dd>`}
           </dl>
+          ${!isDoctor() ? html`<p class="small muted lock-note">${icon.lock}<span>${t('profile.desk.note')}</span></p>` : ''}
           ${prof.updated_at ? html`<p class="small muted">${t('updated.by', { when: fmtStamp(prof.updated_at), who: prof.updated_by })}</p>` : ''}
         </section>
         <section class="card" aria-labelledby="ap-h">
@@ -574,6 +599,7 @@ function editProfile(p, prof) {
     body: html`<form id="pf" class="stack">${profileFields(prof)}<div id="pf-err"></div></form>`,
     foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="pf" class="btn primary">${t('save')}</button>`,
   });
+  wireAllergy(dlg);
   $('#pf', dlg).onsubmit = async (ev) => {
     ev.preventDefault();
     try { await api('PUT', `/api/clinic/patients/${p.patient_id}/profile`, formData($('#pf', dlg))); dlg.close(); toast(t('saved')); route(); } catch (e) { showError($('#pf-err', dlg), e); }
@@ -612,9 +638,10 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
   const ex = await moreViews.consultExtras(v);
   main().innerHTML = html`
     <div class="page-head"><div><h1>${t('consult.h')}${v ? html` ${tag('draft', t('status.draft'), icon.edit)}` : ''}</h1>
-      <p class="sub">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${ME.user.display_name}</p></div>
+      <p class="sub">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${myName()}</p></div>
       <a class="btn" href="#/patient/${p.patient_id}">${t('consult.back')}</a></div>
-    ${prof.allergies || prof.current_medications ? html`<div class="msg warn" role="note">${icon.alert}<div>${prof.allergies ? html`<b>${t('profile.allergies')}:</b> ${prof.allergies}` : ''}${prof.current_medications ? html`<br><b>${t('profile.meds')}:</b> ${prof.current_medications}` : ''}</div></div>` : ''}
+    ${allergyBanner(prof)}
+    ${prof.current_medications ? html`<div class="msg neutral" role="note" style="margin-top:.6rem">${icon.pill}<div><b>${t('profile.meds')}:</b> ${prof.current_medications}</div></div>` : ''}
     <form id="cf" class="stack consult" novalidate style="margin-top:1rem">
       ${ex.template}
       <div class="grid2"><div class="field"><label for="c-date">${t('c.date')}</label><input id="c-date" name="visit_date" type="date" max="${ymd()}" value="${v ? v.visit_date : ymd()}"></div></div>

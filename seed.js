@@ -49,6 +49,49 @@ const PATIENTS = [
   [5, 'Mahmoud Abdel-Rahman', 'محمود عبد الرحمن', '0127 345 8860', 'mahmoud.abdelrahman@patient.example', '1955-01-30', 'M', 2],
   [6, 'Salma Mostafa', 'سلمى مصطفى', '0155 618 2047', 'salma.mostafa@patient.example', '1986-04-17', 'F', 1],
 ];
+// Background patients: no logins, no story of their own. They fill the last fortnight so the dashboard,
+// the week chart and the reports look like a working clinic. All invented.
+const OTHERS = [
+  [7, 'Hoda Ragab', 'هدى رجب', '0100 381 5527', '1972-05-11', 'F', 1, 'none'],
+  [8, 'Omar Fawzy', 'عمر فوزي', '0112 674 0913', '1988-10-03', 'M', 1, 'unknown'],
+  [9, 'Mariam Adly', 'مريم عدلي', '0128 205 7741', '2001-02-19', 'F', 1, 'recorded'],
+  [10, 'Tarek Shawky', 'طارق شوقي', '0109 552 3386', '1964-07-27', 'M', 1, 'none'],
+  [11, 'Aya Mansour', 'آية منصور', '0155 930 1268', '1993-11-15', 'F', 1, 'none'],
+  [12, 'Sherif Lotfy', 'شريف لطفي', '0114 718 6602', '1979-01-08', 'M', 1, 'unknown'],
+  [13, 'Rana Helmy', 'رنا حلمي', '0127 846 3359', '1985-09-24', 'F', 1, 'none'],
+  [14, 'Khaled Zaki', 'خالد زكي', '0101 263 9947', '1958-03-30', 'M', 1, 'recorded'],
+  [15, 'Dina Saber', 'دينا صابر', '0122 097 4418', '1997-06-12', 'F', 1, 'none'],
+  [16, 'Mostafa Galal', 'مصطفى جلال', '0111 450 8823', '1970-12-01', 'M', 2, 'none'],
+  [17, 'Samia Eid', 'سامية عيد', '0106 389 2275', '1961-08-16', 'F', 2, 'unknown'],
+  [18, 'Adel Barakat', 'عادل بركات', '0150 627 1194', '1950-04-05', 'M', 2, 'none'],
+];
+const OTHER_ALLERGIES = { 9: 'Penicillin — hives', 14: 'Aspirin — wheeze' };
+// Short, ordinary consultations for the background visits: complaint, examination, diagnosis, plan, summary, rx.
+const ROUTINE = {
+  1: [
+    ['Cough and runny nose for 4 days', 'Temp 37.6 °C. Chest clear. Throat mildly red.', 'Upper respiratory tract infection', 'Fluids, rest, paracetamol. Return if breathless.',
+      'Viral URTI. Chest clear. Symptomatic treatment.', ['Paracetamol', '500 mg', 'Oral', 'Every 6 hours if needed', '5 days', null]],
+    ['Blood pressure check', 'BP 136/84. Pulse 76 regular.', 'Hypertension — controlled', 'Continue current treatment. Review in 3 months.',
+      'BP 136/84 on treatment. Continue.', null],
+    ['Burning on passing urine for 2 days', 'Afebrile. Mild suprapubic tenderness. Urine dipstick: nitrites positive.', 'Uncomplicated urinary tract infection', 'Antibiotic course. Plenty of fluids.',
+      'Uncomplicated UTI. Antibiotic course.', ['Nitrofurantoin', '100 mg', 'Oral', 'Twice daily', '5 days', 'With food']],
+    ['Tiredness for a month', 'Pale conjunctivae. Pulse 88. No other findings.', 'Fatigue — for blood tests', 'Blood count and ferritin. Review with results.',
+      'Tiredness for one month. Blood tests ordered.', null],
+    ['Low back pain after lifting', 'Paraspinal tenderness L4–L5. Straight-leg raise negative. Neurology normal.', 'Mechanical low back pain', 'Keep active. Analgesia. Return if leg weakness or numbness.',
+      'Mechanical back pain, no red flags. Analgesia and advice.', ['Paracetamol', '1 g', 'Oral', 'Three times daily', '7 days', null]],
+    ['Diabetes review', 'HbA1c 7.2%. Feet: sensation normal.', 'Type 2 diabetes mellitus — stable', 'Continue treatment. Repeat HbA1c in 3 months.',
+      'Diabetes stable, HbA1c 7.2%. Continue.', null],
+  ],
+  2: [
+    ['Palpitations review', 'Pulse 70 regular. BP 128/80.', 'Ectopic beats — settled', 'Continue current treatment. Review in 2 months.',
+      'Palpitations settled on treatment.', null],
+    ['Breathless on stairs', 'BP 146/90. Mild ankle swelling. Chest: fine basal crackles.', 'Exertional breathlessness — for echo', 'Echocardiogram. Review with result.',
+      'Breathlessness on exertion. Echo ordered.', null],
+    ['Chest pain review', 'BP 132/82. ECG unchanged.', 'Stable angina — controlled', 'Continue statin. Lifestyle advice.',
+      'Angina controlled. Continue treatment.', null],
+  ],
+};
+
 // email, role, display name, clinic, doctor
 const STAFF = [
   ['nadia@nile-clinic.example', 'assistant', 'Nadia Kamel', 1, null],
@@ -60,13 +103,15 @@ const STAFF = [
   ['admin@maak.example', 'admin', 'Ma\'ak platform admin', null, null],
 ];
 
+// Allergy status: 'recorded' names them; 'none' = asked, none known; 'unknown' = not asked yet (Youssef).
+const ALLERGY_STATUS = { 1: 'none', 2: 'recorded', 3: 'unknown', 4: 'recorded', 5: 'none', 6: 'none' };
 const PROFILES = {
-  1: ['No known drug allergies', 'Essential hypertension', 'Amlodipine 5 mg once daily; Bisoprolol 2.5 mg once daily', 'Smoker. Brother had a myocardial infarction last year.'],
+  1: [null, 'Essential hypertension', 'Amlodipine 5 mg once daily; Bisoprolol 2.5 mg once daily', 'Smoker. Brother had a myocardial infarction last year.'],
   2: ['Sulfonamides — rash', 'Type 2 diabetes mellitus', 'Metformin 500 mg twice daily with meals', 'Two uncomplicated pregnancies.'],
-  3: ['No known drug allergies', null, null, 'No significant past history.'],
+  3: [null, null, null, 'No significant past history.'],
   4: ['Latex — contact dermatitis', null, null, null],
-  5: ['No known drug allergies', 'Stable angina (under investigation); raised cholesterol', 'Atorvastatin 20 mg once daily at night', 'Retired. Ex-smoker.'],
-  6: ['No known drug allergies', 'Chronic lower back pain', 'Omeprazole 20 mg once daily before breakfast (short course)', null],
+  5: [null, 'Stable angina (under investigation); raised cholesterol', 'Atorvastatin 20 mg once daily at night', 'Retired. Ex-smoker.'],
+  6: [null, 'Chronic lower back pain', 'Omeprazole 20 mg once daily before breakfast (short course)', null],
 };
 
 // rx: drug, dose, route, frequency, duration, instructions
@@ -186,8 +231,14 @@ async function seed(db) {
                    VALUES (@id, @name, @ar, @phone, @email, @dob, @sex, @home, @c)`, { id, name, ar, phone, email, dob, sex, home, c: `${d(-200)} 10:00` });
       if (NATIONAL_IDS[id]) await t.run('UPDATE patient SET national_id = @n WHERE patient_id = @id', { id, n: NATIONAL_IDS[id] });
       const p = PROFILES[id];
-      await t.run(`INSERT INTO patient_profile (patient_id, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
-                   VALUES (@id, @a, @c, @m, @h, @at, 'Seed data')`, { id, a: p[0], c: p[1], m: p[2], h: p[3], at: now });
+      await t.run(`INSERT INTO patient_profile (patient_id, allergy_status, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
+                   VALUES (@id, @st, @a, @c, @m, @h, @at, 'Seed data')`, { id, st: ALLERGY_STATUS[id], a: p[0], c: p[1], m: p[2], h: p[3], at: now });
+    }
+    for (const [id, name, ar, phone, dob, sex, home, st] of OTHERS) {
+      await t.run(`INSERT INTO patient (patient_id, name, name_ar, phone, date_of_birth, sex, home_clinic_id, created_at)
+                   VALUES (@id, @name, @ar, @phone, @dob, @sex, @home, @c)`, { id, name, ar, phone, dob, sex, home, c: `${d(-150 + id * 5)} 10:00` });
+      await t.run(`INSERT INTO patient_profile (patient_id, allergy_status, allergies, updated_at, updated_by)
+                   VALUES (@id, @st, @a, @at, 'Seed data')`, { id, st, a: OTHER_ALLERGIES[id] || null, at: now });
     }
 
     const appts = [
@@ -202,14 +253,22 @@ async function seed(db) {
       [5, 3, 2, at(0, '17:00'), 20, 'Angina follow-up', 'booked', false],
       [1, 3, 2, at(0, '17:30'), 15, 'Bisoprolol review', 'booked', false],
     ];
-    // The past week's finished appointments, so "This week" and "patients seen" have something to show.
-    // [days ago, doctor, clinic, how many]; patients 2-6 take turns.
-    const WEEK = [[1, 1, 1, 3], [1, 2, 1, 2], [2, 1, 1, 2], [2, 2, 1, 1], [3, 1, 1, 4], [5, 1, 1, 1], [5, 2, 1, 3], [6, 1, 1, 2], [1, 3, 2, 2], [3, 3, 2, 1]];
-    let turn = 0;
-    for (const [ago, doctor, clinic, n] of WEEK) {
-      for (let i = 0; i < n; i++) {
-        const hh = String(10 + i).padStart(2, '0');
-        appts.push([2 + (turn++ % 5), doctor, clinic, at(-ago, `${hh}:${doctor === 2 ? '30' : '00'}`), 15, 'Review', 'completed', false, at(-ago, `${hh}:${doctor === 2 ? '25' : '00'}`)]);
+    // The last fortnight's finished visits, so the dashboard, week chart and reports show a working clinic:
+    // 3-6 a day at Nile, fewer on Friday (the weekend), one or two a day at Shams. Background patients only.
+    const PER_DAY = [0, 5, 3, 6, 4, 5, 3, 4, 6, 3, 5, 4, 6, 3, 5];
+    const history = [];
+    const turn = { 1: 0, 2: 0 };
+    const pool = { 1: OTHERS.filter((o) => o[6] === 1).map((o) => o[0]), 2: OTHERS.filter((o) => o[6] === 2).map((o) => o[0]) };
+    for (let ago = 14; ago >= 0; ago--) {
+      const friday = new Date(`${d(-ago)}T12:00:00Z`).getUTCDay() === 5;
+      const plan = ago === 0
+        ? [[1, 1, '09:00']]  // today: one more finished visit besides Salma's, so today's takings are not zero
+        : [...Array(friday ? 1 : PER_DAY[ago]).keys()].map((i) => [1, i % 2 ? 2 : 1, `${String(10 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`])
+          .concat(friday ? [] : [...Array(ago % 3 ? 1 : 2).keys()].map((i) => [2, 3, `${String(17 + i)}:00`]));
+      for (const [clinic, doctor, hhmm] of plan) {
+        const patient = pool[clinic][turn[clinic]++ % pool[clinic].length];
+        history.push({ patient, clinic, doctor, date: d(-ago), hhmm });
+        appts.push([patient, doctor, clinic, at(-ago, hhmm), 15, 'Consultation', 'completed', false, at(-ago, hhmm)]);
       }
     }
     for (const [patient, doctor, clinic, starts, dur, reason, status, walk, cin, cr, cb, ca] of appts) {
@@ -238,6 +297,32 @@ async function seed(db) {
                      VALUES (@v, @p, @c, @d, @due, @r)`, { v: v.id, p: v.patient, c: v.clinic, d: v.doctor, due: v.follow_up[0], r: v.follow_up[1] });
       }
     }
+
+    const seenAt = new Set();
+    let vid = 10;
+    for (const h of history) {
+      const list = ROUTINE[h.clinic];
+      const [complaint, exam, dx, plan, summary, rx] = list[(vid + h.patient) % list.length];
+      h.id = vid++;
+      h.kind = seenAt.has(`${h.patient}:${h.clinic}`) ? 'follow_up' : 'first';
+      seenAt.add(`${h.patient}:${h.clinic}`);
+      const c = `${h.date} ${h.hhmm}`;
+      await t.run(`INSERT INTO visit (visit_id, patient_id, clinic_id, doctor_id, visit_date, status, shareable_summary, created_at, updated_at, finalised_at)
+                   VALUES (@id, @p, @c, @doc, @date, 'final', @sum, @at, @at, @at)`, { id: h.id, p: h.patient, c: h.clinic, doc: h.doctor, date: h.date, sum: summary, at: c });
+      await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @c, @e, @dx, @p)`,
+        { id: h.id, c: complaint, e: exam, dx, p: plan });
+      if (rx) {
+        await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions)
+                     VALUES (@v, @drug, @dose, @route, @frequency, @duration, @instructions)`,
+        { v: h.id, drug: rx[0], dose: rx[1], route: rx[2], frequency: rx[3], duration: rx[4], instructions: rx[5] });
+      }
+    }
+    // Salma's visit this morning (her appointment is already completed).
+    history.push({ id: vid, patient: 6, clinic: 1, doctor: 2, date: today, hhmm: '09:30', kind: 'follow_up' });
+    await t.run(`INSERT INTO visit (visit_id, patient_id, clinic_id, doctor_id, visit_date, status, shareable_summary, created_at, updated_at, finalised_at)
+                 VALUES (@id, 6, 1, 2, @date, 'final', @sum, @at, @at, @at)`, { id: vid, date: today, sum: 'Dyspepsia settled off ibuprofen. Omeprazole stopped.', at: at(0, '09:40') });
+    await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @c, @e, @dx, @p)`,
+      { id: vid, c: 'Dyspepsia review', e: 'Abdomen soft, non-tender.', dx: 'Dyspepsia — resolved', p: 'Stop omeprazole. Paracetamol rather than ibuprofen for back pain.' });
 
     // The first doctor of each clinic owns its account: manages staff logins and fees (US-7.4).
     const OWNERS = ['dr.mona@nile-clinic.example', 'dr.hesham@shams-cardio.example'];
@@ -319,6 +404,15 @@ async function seed(db) {
       }
     }
 
+    // Tests ordered in the last few days at Nile whose results have not come back: the "results to file" count.
+    const recentNile = history.filter((h) => h.clinic === 1 && h.date < today && h.date >= d(-4));
+    for (const [i, [type, name, site, urgent]] of [['lab', 'HbA1c', null, false], ['imaging', 'Abdominal ultrasound', 'Abdomen', false],
+      ['lab', 'Complete blood count (CBC) and ferritin', null, true]].entries()) {
+      const h = recentNile[i % recentNile.length];
+      await t.run(`INSERT INTO clinic_order (visit_id, type_code, name, body_site, urgent, ordered_on) VALUES (@v, @type, @name, @site, @urgent, @on)`,
+        { v: h.id, type, name, site, urgent, on: h.date });
+    }
+
     // Vital signs and a referral
     for (const [v, h, w, s, dia, pulse, temp, on] of [
       [1, 176, 89, 158, 96, 78, null, d(-140)], [2, 176, 88, 134, 84, 74, null, d(-95)], [3, 176, 87, 138, 86, 84, 36.8, d(-20)],
@@ -337,6 +431,12 @@ async function seed(db) {
       await t.run(`INSERT INTO visit_charge (visit_id, clinic_id, patient_id, visit_date, kind, amount, paid, paid_at)
                    VALUES (@v, @c, @p, @date, @kind, @amt, @paid, CASE WHEN @paid THEN (@date || ' 13:00')::timestamp END)`,
       { v: v.id, c: v.clinic, p: v.patient, date: v.date, kind: followUp ? 'follow_up' : 'first', amt: followUp ? fees[9] : fees[8], paid });
+    }
+    for (const h of history) {
+      const fees = CLINICS.find((c) => c[0] === h.clinic);
+      await t.run(`INSERT INTO visit_charge (visit_id, clinic_id, patient_id, visit_date, kind, amount, paid, paid_at)
+                   VALUES (@v, @c, @p, @date, @kind, @amt, true, (@date || ' ' || @hhmm)::timestamp + interval '20 minutes')`,
+      { v: h.id, c: h.clinic, p: h.patient, date: h.date, hhmm: h.hhmm, kind: h.kind, amt: h.kind === 'follow_up' ? fees[9] : fees[8] });
     }
     const nadia = await uid('nadia@nile-clinic.example');
     await t.run(`INSERT INTO receipt (visit_id, clinic_id, patient_id, number, amount, issued_at, issued_by)
@@ -360,6 +460,15 @@ async function seed(db) {
                  SELECT user_id, 'reminder', 'Hypertension review in 3 days', 'متابعة الضغط بعد 3 أيام',
                         'Nile Family Clinic, ' || @when || '.', 'عيادة النيل للأسرة، ' || @when || '.', '#/home', now() - interval '1 day', now() - interval '20 hours'
                  FROM user_account WHERE patient_id = 1`, { when: at(3, '11:00') });
+
+    // Two clinics waiting on a patient's answer: Nile asked Mahmoud (second opinion today) and Mostafa.
+    for (const [p, codeText, by, mins] of [[5, 'TQ4M8R', nadia, 95], [16, 'BW2K9N', nadia, 260]]) {
+      const c = await t.get(`INSERT INTO access_code (patient_id, code, created_at, expires_at, used_at, used_by_clinic_id)
+                   VALUES (@p, @code, now() - make_interval(mins => @m + 2), now() - make_interval(mins => @m - 8), now() - make_interval(mins => @m), 1)
+                   RETURNING code_id`, { p, code: codeText, m: mins });
+      await t.run(`INSERT INTO access_request (patient_id, clinic_id, code_id, requested_by, requested_at, status)
+                   VALUES (@p, 1, @c, @by, now() - make_interval(mins => @m), 'pending')`, { p, c: c.code_id, by, m: mins });
+    }
 
     // Explicit ids were inserted above: move each identity past them.
     for (const [table, col] of [['clinic', 'clinic_id'], ['doctor', 'doctor_id'], ['patient', 'patient_id'], ['visit', 'visit_id']]) {

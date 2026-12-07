@@ -4,7 +4,7 @@
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, fmtDate, fmtLong, fmtTime,
   fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts, changePasswordDialog,
-  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money, typeKey, typeChip, typeMark, typeIcon, place, age, LOCALE } from '/shared.js';
+  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money, typeKey, typeChip, typeMark, typeIcon, place, age, LOCALE, allergyText } from '/shared.js';
 
 const TABS = ['home', 'record', 'share', 'clinics', 'notifications'];
 
@@ -34,6 +34,12 @@ async function boot() {
 }
 
 
+// Up to two letters for the avatar: first and last word of the name, in its own script.
+function initials(name) {
+  const w = String(name || '').split(/\s+/).filter(Boolean);
+  return ((w[0] || '?')[0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase();
+}
+
 function langBtn() {
   return html`<button type="button" class="btn ghost lang-btn" id="lang" lang="${lang === 'ar' ? 'en' : 'ar'}">${icon.globe}${lang === 'ar' ? 'English' : 'العربية'}</button>`;
 }
@@ -53,9 +59,14 @@ function shell(me) {
       <span class="brand"><span class="mark" aria-hidden="true">معك</span><span class="sr-only">Ma'ak</span></span>
       <div class="who"><b><bdi>${pick(me.patient.name, me.patient.name_ar)}</bdi></b><div class="small muted ltr">${me.patient.mrn}</div></div>
       ${bellButton(me.unread)}
-      ${langBtn()}
-      <button type="button" class="btn ghost" id="chpw" aria-label="${t('pw.change')}">${icon.key}<span class="hide-xs">${t('pw.change')}</span></button>
-      <button type="button" class="btn ghost" id="out" aria-label="${t('signout')}">${icon.logout}<span class="hide-xs">${t('signout')}</span></button>
+      <details class="account" id="pmenu">
+        <summary class="btn ghost" aria-label="${t('acct.menu')}"><span class="initials-sm" aria-hidden="true">${initials(pick(me.patient.name, me.patient.name_ar))}</span>${icon.down || ''}</summary>
+        <div class="menu">
+          ${langBtn()}
+          <button type="button" class="btn ghost" id="chpw">${icon.key}${t('pw.change')}</button>
+          <button type="button" class="btn ghost" id="out">${icon.logout}${t('signout')}</button>
+        </div>
+      </details>
     </header>
     <main id="view" tabindex="-1"></main>
     <nav class="tabs" aria-label="${t('p.sections')}">
@@ -70,7 +81,13 @@ function shell(me) {
   const setHead = () => document.documentElement.style.setProperty('--head-h', `${head.offsetHeight}px`);
   setHead(); window.onresize = setHead;
   $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); shell(ME); };
-  $('#chpw').onclick = changePasswordDialog;
+  const menu = $('#pmenu');
+  if (!shell.wired) {
+    shell.wired = true;
+    document.addEventListener('click', (e) => { const m = $('#pmenu'); if (m && m.open && !m.contains(e.target)) m.open = false; });
+  }
+  menu.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; $('summary', menu).focus(); } });
+  $('#chpw').onclick = () => { menu.open = false; changePasswordDialog(); };
   $('#out').onclick = async () => {
     try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
     session.set(null); location.hash = ''; showLogin();
@@ -233,7 +250,7 @@ async function viewRecord() {
     <section class="card" aria-labelledby="pp-h">
       <h2 id="pp-h">${t('profile.h')}</h2>
       <dl class="kv">
-        <dt>${t('profile.allergies')}</dt><dd>${prof.allergies || t('none.recorded')}</dd>
+        <dt>${t('profile.allergies')}</dt><dd>${allergyText(prof)}</dd>
         <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
         <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
       </dl>

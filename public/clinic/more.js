@@ -239,8 +239,8 @@ export async function viewDashboard() {
     tile(money(d.fees.taken_today), t('dash.taken'), '#/fees', 'money', icon.receipt, t('ctx.unpaid', { amount: money(d.fees.unpaid_amount) })),
   ] : [
     tile(d.appointments.booked, t('dash.t.appts'), '#/today', 'visit', icon.calendar, t('dash.c.expected', { n: d.appointments.expected })),
-    tile(d.walkins_waiting, t('dash.t.walkins'), '#/today', 'img', icon.walk, t('dash.c.waiting', { n: d.appointments.waiting })),
-    tile(`${d.doctors.in}/${d.doctors.total}`, t('dash.t.doctors'), '#/today', 'heart', icon.stethoscope, t('dash.c.doctors')),
+    tile(d.walkins_waiting, t('dash.t.walkins'), '#/today', 'img', icon.walk, t('dash.c.walkins', { n: d.walkins_today })),
+    tile(d.doctors.in, t('dash.t.doctors'), '#/today', 'heart', icon.stethoscope, t('dash.c.doctors', { n: d.doctors.total })),
     tile(d.follow_ups.overdue + d.follow_ups.due, t('dash.calls'), '#/followups', 'lab', icon.phone, t('ctx.overdue', { n: d.follow_ups.overdue })),
   ];
   const attention = [
@@ -249,9 +249,9 @@ export async function viewDashboard() {
     [d.access_requests_pending, t('dash.requests'), '#/access', 'visit', icon.key],
     [d.fees.unpaid, t('dash.unpaid_n'), '#/fees', 'money', icon.receipt],
     doctor && d.drafts ? [d.drafts, t('dash.drafts'), '#/patients', 'rx', icon.edit] : null,
-  ].filter(Boolean);
+  ].filter((r) => r && r[0] > 0);  // a row with nothing in it is not something that needs attention
   const max = Math.max(1, ...d.week.map((x) => x.n));
-  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('dash.h', { name: ME().user.display_name })}</h1><p class="sub">${fmtLong(d.date)} · ${t('sub.home')}</p></div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('dash.h', { name: C.myName() })}</h1><p class="sub">${fmtLong(d.date)} · ${t('sub.home')}</p></div>
       <a class="btn primary" href="#/today">${icon.calendar}${t('nav.today')}</a></div>
     <h2 class="sr-only">${t('dash.numbers')}</h2>
     <div class="stat-grid four">${tiles}</div>
@@ -259,42 +259,98 @@ export async function viewDashboard() {
       ${dayStrip(appts)}</section>
     <div class="dash-two">
       <section class="card" aria-labelledby="att-h"><h2 id="att-h">${t('dash.attention')}</h2>
-        <ul class="plain att">${attention.map(([n, label, href, type, ic]) => html`<li class="list-row ${n ? '' : 'zero'}">${typeMark(type, ic)}
-          <span class="main"><b>${label}</b></span><span class="num big-n">${n}</span><a class="btn small" href="${href}">${t('open')}<span class="sr-only"> — ${label}</span></a></li>`)}</ul></section>
+        ${attention.length ? html`<ul class="plain att">${attention.map(([n, label, href, type, ic]) => html`<li class="list-row">${typeMark(type, ic)}
+          <span class="main"><b>${label}</b></span><span class="num big-n">${n}</span><a class="btn small" href="${href}">${t('open')}<span class="sr-only"> — ${label}</span></a></li>`)}</ul>`
+    : html`<p class="att-clear">${icon.check}${t('dash.att.none')}</p>`}</section>
       <section class="card" aria-labelledby="wk-h"><h2 id="wk-h">${t(doctor ? 'dash.week.mine' : 'dash.week')}</h2>
-        <p class="small muted">${t('dash.week.sub', { n: d.seen_week })}</p>
+        ${d.seen_week ? html`<p class="small muted">${t('dash.week.sub', { n: d.seen_week })}</p>
         <div class="bars" role="img" aria-label="${d.week.map((x) => `${fmtDate(x.day, { weekday: 'long', year: undefined })}: ${x.n}`).join(', ')}">
           ${d.week.map((x) => html`<div class="bar ${x.day === d.date ? 'today' : ''}"><span class="bar-n">${x.n}</span><span class="bar-f" style="block-size:${Math.round((x.n / max) * 100)}%"></span>
-            <span class="bar-l">${fmtDate(x.day, { weekday: 'short', day: undefined, month: undefined, year: undefined })}</span></div>`)}</div></section>
+            <span class="bar-l">${fmtDate(x.day, { weekday: 'short', day: undefined, month: undefined, year: undefined })}</span></div>`)}</div>`
+    : html`<p class="muted empty-week">${t('dash.week.none')}</p>`}</section>
     </div>`.s;
+  layoutStrips(C.main());
 }
 
-// Today as a strip, one row per doctor: each appointment a block placed by time and coloured by
-// status (the same colours as the status chips), with a line at the current time.
+// Today as a strip, one row per doctor. Each appointment is a block placed by time, at least 72px wide,
+// with the time and the patient's first name inside; the four statuses differ by fill AND icon, so the
+// legend is not needed to read it. The strip spans only the hours in use (at least six).
+const SLOT_IC = { booked: 'clock', checked_in: 'walk', completed: 'check', no_show: 'x' };
+const toMin = (st) => Number(st.slice(11, 13)) * 60 + Number(st.slice(14, 16));
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 export function dayStrip(appts, date = ymd()) {
   const live = appts.filter((a) => a.status !== 'cancelled');
-  const mins = (st) => Number(st.slice(11, 13)) * 60 + Number(st.slice(14, 16));
-  let open = 9 * 60, close = 21 * 60;
-  for (const a of live) { open = Math.min(open, Math.floor(mins(a.starts_at) / 60) * 60); close = Math.max(close, Math.ceil((mins(a.starts_at) + a.duration_min) / 60) * 60); }
-  const span = close - open;
-  const pct = (m) => `${(((m - open) / span) * 100).toFixed(2)}%`;
-  const now = new Date(); const nowM = now.getHours() * 60 + now.getMinutes();
-  const docs = [...new Map(live.map((a) => [a.doctor_id, a])).values()];
   if (!live.length) return html`<p class="muted" style="margin-top:.6rem">${t('dash.strip.none')}</p>`;
+  let open = Math.min(...live.map((a) => Math.floor(toMin(a.starts_at) / 60) * 60)) - 60;
+  let close = Math.max(...live.map((a) => Math.ceil((toMin(a.starts_at) + a.duration_min) / 60) * 60)) + 60;
+  if (close - open < 360) { const add = 360 - (close - open); open -= Math.floor(add / 120) * 60; close = open + 360; }
+  open = Math.max(0, open); close = Math.min(24 * 60, Math.max(close, open + 360));
+  const now = new Date(); const nowM = now.getHours() * 60 + now.getMinutes();
+  const showNow = date === ymd() && nowM >= open && nowM <= close;
+  const pct = (m) => `${(((m - open) / (close - open)) * 100).toFixed(2)}%`;
+  const docs = [...new Map(live.map((a) => [a.doctor_id, a])).values()];
   const hours = []; for (let h = open; h <= close; h += 60) hours.push(h);
-  return html`<div class="strip" role="list" aria-label="${t('dash.strip')}">
-    ${docs.map((dc) => html`<div class="strip-row" role="listitem"><span class="strip-doc">${pick(dc.doctor_name, dc.doctor_name_ar)}</span>
-      <div class="strip-track">
+  return html`<div class="strip" data-open="${open}" data-close="${close}">
+    ${showNow ? html`<div class="strip-row strip-nowrow" aria-hidden="true"><span class="strip-doc"></span><div class="strip-track bare"><span class="now-l" style="inset-inline-start:${pct(nowM)}">${t('dash.now')} ${hhmm(nowM)}</span></div></div>` : ''}
+    ${docs.map((dc) => html`<div class="strip-row"><span class="strip-doc" id="sd-${dc.doctor_id}">${pick(dc.doctor_name, dc.doctor_name_ar)}</span>
+      <ul class="strip-track" aria-labelledby="sd-${dc.doctor_id}">
         ${live.filter((a) => a.doctor_id === dc.doctor_id).map((a) => {
+    const first = (pick(a.patient_name, a.patient_name_ar) || '').split(' ')[0];
     const label = `${fmtTime(a.starts_at)} ${pick(a.patient_name, a.patient_name_ar)} — ${t(`appt.${a.status}`)}`;
-    return html`<a class="slot s-${a.status}" href="#/patient/${a.patient_id}" style="inset-inline-start:${pct(mins(a.starts_at))};inline-size:${(a.duration_min / span * 100).toFixed(2)}%" title="${label}" aria-label="${label}"></a>`;
+    return html`<li><a class="slot s-${a.status}" href="#/patient/${a.patient_id}" data-start="${toMin(a.starts_at)}" data-dur="${a.duration_min}" aria-label="${label}" title="${label}">
+      ${icon[SLOT_IC[a.status]]}<b class="num">${fmtTime(a.starts_at)}</b><span class="nm">${first}</span></a></li>`;
   })}
-        ${date === ymd() && nowM >= open && nowM <= close ? html`<span class="now" style="inset-inline-start:${pct(nowM)}" title="${t('dash.now')}"></span>` : ''}
-      </div></div>`)}
-    <div class="strip-row strip-axis" aria-hidden="true"><span class="strip-doc"></span><div class="strip-track">${hours.map((h) => html`<span class="tick" style="inset-inline-start:${pct(h)}">${String(h / 60).padStart(2, '0')}:00</span>`)}</div></div>
-    <p class="strip-key small muted">${['booked', 'checked_in', 'completed', 'no_show'].map((k) => html`<span><i class="slot-key s-${k}"></i>${t(`appt.${k}`)}</span>`)}</p>
+        ${showNow ? html`<li class="now" aria-hidden="true" style="inset-inline-start:${pct(nowM)}"></li>` : ''}
+      </ul></div>`)}
+    <div class="strip-row strip-axis" aria-hidden="true"><span class="strip-doc"></span><div class="strip-track bare">${hours.map((h) => html`<span class="tick" style="inset-inline-start:${pct(h)}">${hhmm(h)}</span>`)}</div></div>
+    <p class="strip-key small">${['booked', 'checked_in', 'completed', 'no_show'].map((k) => html`<span class="slot-key s-${k}">${icon[SLOT_IC[k]]}${t(`appt.${k}`)}</span>`)}</p>
   </div>`;
 }
+
+// Place the blocks in pixels once the strip is on screen: at least 72px wide, and in a second lane when
+// two would overlap. Narrow blocks show the time; the name appears on hover and focus.
+export function layoutStrips(root = document) {
+  for (const strip of root.querySelectorAll('.strip[data-open]')) {
+    const open = Number(strip.dataset.open), span = Number(strip.dataset.close) - open;
+    for (const track of strip.querySelectorAll('ul.strip-track')) {
+      const W = track.clientWidth; if (!W) continue;
+      const ppm = W / span, LANE = 34;
+      const slots = [...track.querySelectorAll('.slot')].sort((x, y) => x.dataset.start - y.dataset.start);
+      // Wide enough for the name if that fits in two lanes; otherwise 72px, with the name on hover/focus.
+      const pack = (minW) => {
+        const lanes = [];
+        const placed = slots.map((s) => {
+          const w = Math.max(minW, Number(s.dataset.dur) * ppm - 2);
+          const x = Math.max(0, Math.min((Number(s.dataset.start) - open) * ppm, W - w));  // kept inside the track
+          let lane = lanes.findIndex((end) => end <= x);
+          if (lane < 0) { lane = lanes.length; lanes.push(0); }
+          lanes[lane] = x + w + 3;
+          return { s, x, w, lane };
+        });
+        return { placed, lanes: Math.max(1, lanes.length) };
+      };
+      let res = pack(124);
+      if (res.lanes > 2) res = pack(72);
+      for (const { s, x, w, lane } of res.placed) {
+        s.style.insetInlineStart = `${x}px`;
+        s.style.inlineSize = `${w}px`;
+        s.style.top = `${4 + lane * LANE}px`;
+        s.classList.toggle('narrow', w < 118);
+      }
+      const lanes = { length: res.lanes };
+      track.style.blockSize = `${8 + Math.max(1, lanes.length) * LANE}px`;
+    }
+    // Hour labels: every other one when an hour is narrower than a label.
+    const axis = strip.querySelector('.strip-axis .strip-track');
+    if (axis) {
+      const ticks = [...axis.querySelectorAll('.tick')];
+      const every = axis.clientWidth / Math.max(1, ticks.length - 1) < 64 ? 2 : 1;
+      ticks.forEach((tk, i) => { tk.hidden = i % every !== 0 && i !== ticks.length - 1; });
+      if (every === 2 && (ticks.length - 1) % 2 === 1 && ticks.length > 2) ticks[ticks.length - 2].hidden = true;
+    }
+  }
+}
+window.addEventListener('resize', () => layoutStrips());
 
 function tile(n, label, href, type, ic, ctx) {
   return html`<a class="stat" href="${href}"><span class="top"><span class="l">${label}</span>${typeMark(type, ic)}</span><span class="n">${n}</span><span class="ctx">${ctx}</span></a>`;

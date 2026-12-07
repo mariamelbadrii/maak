@@ -340,3 +340,18 @@ export function wireAttach(root, onDone) {
 export const money = (n) => (n === null || n === undefined || n === '' ? '—' : `${Number(n).toLocaleString(LOCALE(), { maximumFractionDigits: 2 })} ${t('egp')}`);
 // Notification bell with unread count, for both apps' top bars.
 export const bellButton = (n) => html`<a class="btn ghost bell" href="#/notifications" aria-label="${n ? t('notif.unread', { n }) : t('notif.h')}">${icon.bell}${n ? html`<span class="badge" aria-hidden="true">${n}</span>` : ''}</a>`;
+
+// ---------------------------------------------------------------- allergies: three different facts
+// 'recorded' is the only one that warns (amber, named). 'unknown' is a neutral prompt to ask, because
+// "not asked" and "none" mean different things to a prescriber. 'none' raises nothing.
+export const allergyStatus = (prof) => (prof && prof.allergy_status) || 'unknown';
+export const allergyText = (prof) => {
+  const st = allergyStatus(prof);
+  return st === 'recorded' ? prof.allergies : st === 'none' ? t('allergy.none') : t('allergy.unknown');
+};
+export const allergyBanner = (prof) => {
+  const st = allergyStatus(prof);
+  if (st === 'recorded') return html`<div class="msg warn" role="note">${icon.alert}<div><b>${t('profile.allergies')}:</b> ${prof.allergies}</div></div>`;
+  if (st === 'unknown') return html`<div class="msg neutral" role="note">${icon.info}<div><b>${t('allergy.unknown')}.</b> ${t('allergy.ask')}</div></div>`;
+  return '';
+};

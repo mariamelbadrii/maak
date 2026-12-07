@@ -117,7 +117,7 @@ async function axe(page, name) {
   await axe(sp, 'clinic shared record (Arabic RTL)');
   // revoke
   await pp.click('[data-revoke]'); await pp.waitForSelector('#dlg-ok'); await pp.click('#dlg-ok'); await pp.waitForTimeout(800);
-  await pp.click('#lang'); await pp.waitForTimeout(400);
+  await pp.click('#pmenu > summary'); await pp.click('#lang'); await pp.waitForTimeout(400);
   await pp.screenshot({ path: S + '13-p-share-ar.png', fullPage: true });
   await sp.waitForSelector('#main .msg.error', { timeout: 15000 });
   await sp.screenshot({ path: S + '14-shams-revoked.png' });

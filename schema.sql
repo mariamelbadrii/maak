@@ -634,6 +634,8 @@ CREATE POLICY patient_edit ON patient FOR UPDATE TO maak_app
 
 -- The profile follows the patient's home clinic and the patient's grants. A clinic that only knows the
 -- patient through its own past appointments loses the profile when the patient revokes its access.
+-- These three policies are replaced in schema-additive.sql: the profile became doctor-and-patient only,
+-- and the front desk reads allergies through maak_profile_allergies().
 CREATE POLICY profile_read ON patient_profile FOR SELECT TO maak_app USING (
      (maak_role() = 'patient' AND patient_id = maak_patient())
   OR (maak_is_staff() AND maak_home(patient_id))

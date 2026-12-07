@@ -168,16 +168,29 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (nid && !/^[0-9]{14}$/.test(nid)) throw bad('The national ID has 14 digits', 'الرقم القومي 14 رقمًا');
     return { name, name_ar: nameAr, phone, email, dob, sex, nid };
   }
-  async function saveProfile(t, pid, b, who) {
-    const f = {
-      a: opt(b.allergies, 1000), c: opt(b.chronic_conditions, 1000), m: opt(b.current_medications, 2000), h: opt(b.medical_history, 4000),
-    };
-    await t.run(`INSERT INTO patient_profile (patient_id, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
-                 VALUES (@p, @a, @c, @m, @h, @at, @by)
-                 ON CONFLICT (patient_id) DO UPDATE SET allergies = EXCLUDED.allergies, chronic_conditions = EXCLUDED.chronic_conditions,
+  // Allergy status: 'recorded' (named below), 'none' (asked, none), 'unknown' (not asked yet).
+  const ALLERGY = ['unknown', 'none', 'recorded'];
+  async function saveProfile(t, pid, b, who, role) {
+    const a = opt(b.allergies, 1000);
+    let st = ALLERGY.includes(b.allergy_status) ? b.allergy_status : (a ? 'recorded' : 'unknown');
+    if (st === 'recorded' && !a) throw bad('Name the allergy, or choose “No known allergies”', 'اكتب نوع الحساسية، أو اختر «لا حساسية معروفة»');
+    const f = { st, a: st === 'recorded' ? a : null, c: opt(b.chronic_conditions, 1000), m: opt(b.current_medications, 2000), h: opt(b.medical_history, 4000) };
+    // The front desk may record allergies and nothing else; the database function enforces it.
+    if (role === 'assistant') {
+      const ok = (await t.get('SELECT maak_desk_set_allergies(@p, @st, @a, @at, @by) AS ok', { p: pid, st: f.st, a: f.a, at: stamp(), by: who })).ok;
+      if (!ok) throw new HttpError(403, 'Not allowed', { code: 'no_access', ar: 'غير مسموح' });
+      return;
+    }
+    await t.run(`INSERT INTO patient_profile (patient_id, allergy_status, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
+                 VALUES (@p, @st, @a, @c, @m, @h, @at, @by)
+                 ON CONFLICT (patient_id) DO UPDATE SET allergy_status = EXCLUDED.allergy_status, allergies = EXCLUDED.allergies, chronic_conditions = EXCLUDED.chronic_conditions,
                    current_medications = EXCLUDED.current_medications, medical_history = EXCLUDED.medical_history,
                    updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`, { p: pid, ...f, at: stamp(), by: who });
   }
+  // The profile as I may see it: doctors and the patient read the row; the front desk gets allergies
+  // only, from maak_profile_allergies(). Row Level Security decides which of the two answers.
+  const profileFor = async (t, pid) => (await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid }))
+    || (await t.get('SELECT *, true AS allergies_only FROM maak_profile_allergies(@p)', { p: pid })) || null;
   async function issueLogin(t, patient, email) {
     const password = auth.newPassword();
     const r = await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r',
@@ -552,7 +565,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const f = readPatientFields(b);
     const patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, national_id, home_clinic_id, created_at)
                                  VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @nid, @c, @at) RETURNING *`, { ...f, c: req.user.clinic_id, at: stamp() });
-    if (b.profile) await saveProfile(t, patient.patient_id, b.profile, req.user.display_name);
+    if (b.profile) await saveProfile(t, patient.patient_id, b.profile, req.user.display_name, req.user.role);
     const login = f.email ? await issueLogin(t, patient, f.email) : null;
     return created({ patient, login });
   });
@@ -564,8 +577,9 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       const rel = await t.get(`SELECT maak_knows(@p) AS knows, maak_granted(@p) AS granted,
                                  (SELECT ${tsLocal('granted_at')} FROM access_grant WHERE patient_id = @p AND clinic_id = @c AND revoked_at IS NULL) AS since`,
       { p: p.patient_id, c });
-      p.home_clinic_name = (await t.get('SELECT name FROM clinic WHERE clinic_id = @h', { h: p.home_clinic_id }))?.name;
-      const profile = await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: p.patient_id });
+      const hc = await t.get('SELECT name, name_ar FROM clinic WHERE clinic_id = @h', { h: p.home_clinic_id });
+      p.home_clinic_name = hc?.name; p.home_clinic_name_ar = hc?.name_ar;
+      const profile = await profileFor(t, p.patient_id);
       const visits = req.user.role === 'doctor' ? await visitsFor(t, 'v.patient_id = @p', { p: p.patient_id }) : null;
       if (visits) for (const v of visits) v.shared = v.clinic_id !== c;
       const appointments = await t.all(`
@@ -590,13 +604,13 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return r;
   });
 
-  route('put', '/api/clinic/patients/:id/profile', STAFF_ROLES, 'Save the clinical profile: allergies, chronic conditions, current medications, history.', async (req, t) => {
+  route('put', '/api/clinic/patients/:id/profile', STAFF_ROLES, 'Save the profile: allergy status and allergies; doctors also conditions, medications and history (the front desk records allergies only).', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
     if (!(await t.get('SELECT maak_knows(@p) AS k', { p: p.patient_id })).k) {
       throw new HttpError(403, 'A clinic with shared access can read the profile but not change it', { code: 'no_access', ar: 'العيادة ذات الوصول المشترك تقرأ الملف ولا تعدّله' });
     }
-    await saveProfile(t, p.patient_id, req.body || {}, req.user.display_name);
-    return t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: p.patient_id });
+    await saveProfile(t, p.patient_id, req.body || {}, req.user.display_name, req.user.role);
+    return profileFor(t, p.patient_id);
   });
 
   route('post', '/api/clinic/patients/:id/login', STAFF_ROLES, 'Create or reset the patient’s app login. Returns a new password, shown once.', async (req, t) => {

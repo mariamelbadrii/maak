@@ -549,3 +549,55 @@ test('national ID: optional, 14 digits when given, a search key, and never a way
   assert.equal(other.status, 200);
   assert.equal(other.body.length, 0);
 });
+
+test('the front desk sees allergies and never conditions, medications or history, in any response or by SQL', async () => {
+  const nadia = await login(NADIA), mona = await login(MONA);
+  const CHRONIC = 'DESK-SENTINEL-chronic-31c', MEDS = 'DESK-SENTINEL-meds-31c', HIST = 'DESK-SENTINEL-history-31c';
+  const reg = await call('POST', '/api/clinic/patients', { token: mona, body: { name: 'Profile Split', phone: '0100 000 6161',
+    profile: { allergy_status: 'recorded', allergies: 'Penicillin — rash', chronic_conditions: CHRONIC, current_medications: MEDS, medical_history: HIST } } });
+  assert.equal(reg.status, 201);
+  const pid = reg.body.patient.patient_id;
+  await call('POST', '/api/clinic/appointments', { token: nadia, body: { patient_id: pid, doctor_id: 1, walk_in: true, reason: 'Check' } });
+  // Every screen the desk can open about this patient.
+  const paths = [`/api/clinic/patients/${pid}`, `/api/clinic/patients?q=Profile`, `/api/clinic/appointments?date=${ymd()}`, '/api/clinic/queue',
+    '/api/clinic/dashboard', '/api/clinic/followups', '/api/clinic/desk/orders', `/api/clinic/patients/${pid}/record`];
+  for (const p of paths) {
+    const r = await call('GET', p, { token: nadia });
+    for (const s of [CHRONIC, MEDS, HIST]) assert.ok(!r.text.includes(s), `${p} leaked ${s} to the front desk`);
+  }
+  const rec = await call('GET', `/api/clinic/patients/${pid}`, { token: nadia });
+  assert.equal(rec.body.profile.allergy_status, 'recorded');
+  assert.equal(rec.body.profile.allergies, 'Penicillin — rash');
+  assert.equal(rec.body.profile.chronic_conditions, undefined);
+  // The doctor still sees everything.
+  const doc = await call('GET', `/api/clinic/patients/${pid}`, { token: mona });
+  assert.equal(doc.body.profile.chronic_conditions, CHRONIC);
+  // Hand-written SQL as the desk: no row from the table at all.
+  const nadiaUid = await uidOf(NADIA);
+  const rows = await db.as(nadiaUid, (t) => t.all('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid }));
+  assert.equal(rows.length, 0);
+  // The desk can record allergies; anything else it sends is ignored, and it cannot wipe the doctor's fields.
+  const put = await call('PUT', `/api/clinic/patients/${pid}/profile`, { token: nadia, body: { allergy_status: 'recorded', allergies: 'Penicillin; latex', chronic_conditions: 'overwritten' } });
+  assert.equal(put.status, 200);
+  const after = await call('GET', `/api/clinic/patients/${pid}`, { token: mona });
+  assert.equal(after.body.profile.allergies, 'Penicillin; latex');
+  assert.equal(after.body.profile.chronic_conditions, CHRONIC);
+  // And it cannot write the table directly.
+  await assert.rejects(db.as(nadiaUid, (t) => t.run(`UPDATE patient_profile SET medical_history = 'x' WHERE patient_id = @p RETURNING 1`, { p: pid })
+    .then(async () => { const n = await t.get('SELECT count(*)::int AS n FROM patient_profile WHERE medical_history = @h', { h: 'x' }); if (n.n) throw new Error('desk wrote'); throw new Error('no-op'); })), /no-op|permission|policy/);
+});
+
+test('allergy status: "none" and "unknown" are different, and "recorded" needs the allergy named', async () => {
+  const mona = await login(MONA);
+  const bad = await call('POST', '/api/clinic/patients', { token: mona, body: { name: 'Allergy Check', phone: '0100 000 6262', profile: { allergy_status: 'recorded' } } });
+  assert.equal(bad.status, 400);
+  const none = await call('POST', '/api/clinic/patients', { token: mona, body: { name: 'Allergy None', phone: '0100 000 6263', profile: { allergy_status: 'none', allergies: 'ignored' } } });
+  const r1 = await call('GET', `/api/clinic/patients/${none.body.patient.patient_id}`, { token: mona });
+  assert.equal(r1.body.profile.allergy_status, 'none');
+  assert.equal(r1.body.profile.allergies, null);
+  const unk = await call('POST', '/api/clinic/patients', { token: mona, body: { name: 'Allergy Unknown', phone: '0100 000 6264' } });
+  const r2 = await call('GET', `/api/clinic/patients/${unk.body.patient.patient_id}`, { token: mona });
+  assert.ok(!r2.body.profile || r2.body.profile.allergy_status === 'unknown');
+  const seeded = await call('GET', '/api/clinic/patients/1', { token: mona });
+  assert.equal(seeded.body.profile.allergy_status, 'none');
+});
