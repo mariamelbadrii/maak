@@ -5,7 +5,7 @@
 import {
   t, lang, pick, api, html, raw, $, $$, ymd, addDays, fmtDate, fmtLong, fmtTime, fmtStamp, nameHtml, toast, msg, tag,
   openDialog, confirmDialog, showError, formData, icon, mediaThumbs, wireMedia, attachButton, wireAttach, money,
-  typeKey, typeChip, typeMark, typeIcon } from '/shared.js';
+  typeKey, typeChip, typeMark, typeIcon, picker } from '/shared.js';
 
 let C; // context from clinic.js: { main, me, route, setTitle, isDoctor, isAdmin, myName }
 export function init(ctx) { C = ctx; }
@@ -114,8 +114,9 @@ export async function consultExtras(v) {
     </div></fieldset>`,
     orders: html`<fieldset><legend>${t('ord.h')}</legend>
       <p class="hint">${t('ord.hint')}</p>
+      <div id="ord-cat" class="ord-cat"></div>
       <div id="ord-rows"></div>
-      <button type="button" class="btn small" id="ord-add" style="margin-top:.6rem">${icon.plus}${t('ord.add')}</button>
+      <button type="button" class="btn small" id="ord-add" style="margin-top:.6rem">${icon.plus}${t('ord.add.typed')}</button>
     </fieldset>`,
     referral: html`<fieldset><legend>${t('ref.h')}</legend><div class="grid2">
       <div class="field"><label for="ref-s">${t('ref.to')}</label><select id="ref-s" name="ref_specialty">${specOptions(ref ? ref.to_specialty_id : null)}</select></div>
@@ -164,6 +165,33 @@ export function wireConsultExtras(form, orders0) {
   };
   orders0.forEach((o) => addRow(o));
   $('#ord-add', form).onclick = () => addRow().querySelector('[name=name]').focus();
+  // Round three §5: the catalogue. Common in my specialty, then general, then a search over everything.
+  const fromCat = (c) => {
+    const row = addRow({ type_code: c.type_code, name: pick(c.name, c.name_ar), body_site: c.default_site || '' });
+    const site = row.querySelector('[name=body_site]');
+    (site.required && !site.value ? site : row.querySelector('[name=urgent]')).focus();
+    toast(t('ord.cat.added', { name: pick(c.name, c.name_ar) }));
+  };
+  const catBtn = (c, i, g) => html`<button type="button" class="btn small t-${typeKey(c.type_code)}" data-cat="${g}:${i}">${typeIcon(c.type_code)}${pick(c.name, c.name_ar)}</button>`;
+  api('GET', '/api/ref/orders/suggested').then((cat) => {
+    const box = $('#ord-cat', form);
+    if (!box) return;
+    const groups = [];
+    if (cat.mine.length) groups.push(['mine', t('ord.cat.mine', { spec: pick(cat.specialty.label, cat.specialty.label_ar) }), cat.mine]);
+    if (cat.general.length) groups.push(['general', t('ord.cat.general'), cat.general]);
+    box.innerHTML = html`${groups.map(([g, h, list]) => html`<div role="group" aria-labelledby="oc-${g}" class="ord-cat-g">
+        <h4 id="oc-${g}" class="small">${h}</h4><div class="tpl-pick">${list.map((c, i) => catBtn(c, i, g))}</div></div>`)}
+      <div class="field ord-cat-q"><label for="oc-q">${t('ord.cat.search')}</label><input id="oc-q" type="search" maxlength="60"></div>
+      <p class="hint">${t('ord.cat.hint')}</p>`;
+    const lists = { mine: cat.mine, general: cat.general };
+    $$('[data-cat]', box).forEach((b) => { b.onclick = () => { const [g, i] = b.dataset.cat.split(':'); fromCat(lists[g][Number(i)]); }; });
+    const q = $('#oc-q', box);
+    picker(q, {
+      search: (text) => api('GET', `/api/ref/orders?q=${encodeURIComponent(text)}`),
+      label: (c) => html`${typeIcon(c.type_code)}${pick(c.name, c.name_ar)}${c.default_site ? html` <span class="muted">· ${c.default_site}</span>` : ''}`,
+      onPick: (c) => { if (c.free_text) { const row = addRow({ name: c.free_text }); row.querySelector('[name=type_code]').focus(); } else fromCat(c); q.value = ''; },
+    });
+  }).catch(() => { /* typing an order still works */ });
   // Template: a click writes the option into its field (pick = replace a matching line, multi = add).
   $$('[data-tpl]', form).forEach((b) => {
     b.onclick = () => {
@@ -206,7 +234,7 @@ export function drugWarningDialog(warnings, rx) {
       body: html`<form id="dwf" class="stack" novalidate>
         ${msg('warn', t('dw.lead'))}
         ${Object.entries(byLine).map(([i, ws]) => html`<fieldset><legend>${rx[i].drug}</legend>
-          <ul>${ws.map((w) => html`<li><b>${w.kind === 'allergy' ? t('dw.allergy') : t('dw.duplicate')}</b>: ${w.detail}</li>`)}</ul>
+          <ul>${ws.map((w) => html`<li><b>${w.kind === 'allergy' ? (w.severity === 'severe' ? t('dw.allergy.severe') : t('dw.allergy')) : t('dw.duplicate')}</b>: ${pick(w.detail, w.detail_ar || w.detail)}${w.register ? html`<div class="small muted">${t('dw.register', { name: w.register.trade_name, ingr: w.register.ingredients || '—', cls: w.register.drug_class || '—' })}</div>` : ''}</li>`)}</ul>
           <div class="field"><label for="dw-${i}">${t('dw.reason')}</label><input id="dw-${i}" name="r${i}" type="text" maxlength="300" required></div>
         </fieldset>`)}
         <p class="hint">${t('dw.notdb')}</p>

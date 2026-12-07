@@ -711,3 +711,92 @@ test('allergy status: "none" and "unknown" are different, and "recorded" needs t
   const seeded = await call('GET', '/api/clinic/patients/1', { token: mona });
   assert.equal(seeded.body.profile.allergy_status, 'none');
 });
+
+// ===================================================================== round three
+test('R3 §3: structured allergies follow the allergy rule; conditions and medicines are doctor and patient only, also by SQL', async () => {
+  const nadia = await login(NADIA), mona = await login(MONA);
+  const desk = (await call('GET', '/api/clinic/patients/2', { token: nadia })).body.profile;
+  assert.ok(desk.coded.allergies.some((a) => a.label === 'Penicillins'), 'the desk sees Fatma\'s coded allergy');
+  assert.equal(desk.coded.conditions, null);
+  assert.equal(desk.coded.medications, null);
+  const doc = (await call('GET', '/api/clinic/patients/2', { token: mona })).body.profile;
+  assert.ok(doc.coded.conditions.length && doc.coded.medications.length);
+  const nadiaUid = await uidOf(NADIA);
+  await db.as(nadiaUid, async (t) => {
+    assert.ok((await t.all('SELECT * FROM patient_allergy WHERE patient_id = 2')).length >= 1);
+    assert.equal((await t.all('SELECT * FROM patient_condition')).length, 0, 'the desk reads no condition rows');
+    assert.equal((await t.all('SELECT * FROM patient_medication')).length, 0, 'the desk reads no medication rows');
+  });
+  // Shams has no grant for Fatma: nothing at all.
+  await db.as(await uidOf(HESHAM), async (t) => {
+    for (const tbl of ['patient_allergy', 'patient_condition', 'patient_medication']) assert.equal((await t.all(`SELECT * FROM ${tbl} WHERE patient_id = 2`)).length, 0, tbl);
+  });
+  // The desk may add an allergy but not a condition.
+  assert.equal((await call('POST', '/api/clinic/patients/3/conditions', { token: nadia, body: { free_text: 'x' } })).status, 403);
+  // The patient sees their own.
+  const me = (await call('GET', '/api/me/record', { token: await login(FATMA) })).body.profile;
+  assert.ok(me.coded.medications.length >= 1);
+  // Old typed text is kept, not converted.
+  assert.equal(doc.allergies, 'Sulfonamides — rash');
+});
+
+test('R3 §3.4: Augmentin is caught by class for a penicillin allergy (a combination product); the override is recorded', async () => {
+  const mona = await login(MONA);
+  const aug = (await call('GET', '/api/ref/drugs?q=augmentin', { token: mona })).body.find((d) => /CLAVULAN/i.test(d.ingredients || ''));
+  assert.ok(aug, 'Augmentin is in the register');
+  for (const pid of [2, 20]) {   // Fatma (moderate) and the background patient with a severe allergy
+    const chk = (await call('GET', `/api/clinic/patients/${pid}/drug-check?drug_id=${aug.drug_id}`, { token: mona })).body;
+    assert.ok(Array.isArray(chk), JSON.stringify(chk));
+    const w = chk.find((x) => x.kind === 'allergy' && x.coded);
+    assert.ok(w, `patient ${pid}: warned`);
+    assert.equal(w.why, 'class');
+    if (pid === 20) assert.equal(w.severity, 'severe');
+  }
+  const panadol = (await call('GET', '/api/ref/drugs?q=panadol', { token: mona })).body[0];
+  assert.equal((await call('GET', `/api/clinic/patients/2/drug-check?drug_id=${panadol.drug_id}`, { token: mona })).body.filter((w) => w.kind === 'allergy' && w.coded).length, 0);
+  const rx = [{ drug: aug.trade_name, drug_id: aug.drug_id, dose: '1 g', frequency: 'Twice daily', duration: '7 days' }];
+  const blocked = await call('POST', '/api/clinic/patients/20/visits', { token: mona, body: { diagnosis: 'Sinusitis', prescriptions: rx } });
+  assert.equal(blocked.status, 409);
+  rx[0].safety_override = 'Test only: discussed with patient';
+  const ok = await call('POST', '/api/clinic/patients/20/visits', { token: mona, body: { diagnosis: 'Sinusitis', prescriptions: rx } });
+  assert.equal(ok.status, 201, ok.text);
+  const row = await db.get('SELECT p.safety_override, p.drug_id FROM prescription p JOIN visit v USING (visit_id) WHERE v.patient_id = 20 AND p.drug_id = @d', { d: aug.drug_id });
+  assert.equal(row.safety_override, 'Test only: discussed with patient');
+});
+
+test('R3 §5: specialty decides what is shown first, never what may be ordered; each doctor gets their own template', async () => {
+  const tamer = await login('dr.tamer@nile-clinic.example'), hesham = await login(HESHAM), mona = await login(MONA);
+  const derm = (await call('GET', '/api/ref/orders/suggested', { token: tamer })).body;
+  assert.equal(derm.specialty.code, 'dermatology');
+  assert.ok(derm.mine.some((c) => c.name === 'Patch test') && !derm.mine.some((c) => c.name === 'Echocardiogram'));
+  assert.ok(derm.general.some((c) => c.name === 'Complete blood count (CBC)'));
+  const card = (await call('GET', '/api/ref/orders/suggested', { token: hesham })).body;
+  assert.ok(card.mine.some((c) => c.name === 'Echocardiogram') && card.mine.some((c) => /Holter/.test(c.name)));
+  // Search covers the whole catalogue for everyone.
+  assert.ok((await call('GET', '/api/ref/orders?q=echo', { token: tamer })).body.some((c) => c.name === 'Echocardiogram'));
+  assert.ok((await call('GET', '/api/ref/orders?q=%D8%B1%D9%86%D9%8A%D9%86', { token: tamer })).body.length >= 2, 'Arabic search');
+  // Templates.
+  assert.equal((await call('GET', '/api/templates', { token: tamer })).body.name, 'Dermatology consultation');
+  assert.equal((await call('GET', '/api/templates', { token: hesham })).body.name, 'Cardiology consultation');
+  assert.equal((await call('GET', '/api/templates', { token: mona })).body.name, 'General consultation');
+  // The front desk does not get the catalogue (an order is a doctor's act).
+  assert.equal((await call('GET', '/api/ref/orders/suggested', { token: await login(NADIA) })).status, 403);
+  await db.as(await uidOf(NADIA), async (t) => assert.ok((await t.all('SELECT * FROM order_catalogue')).length > 40, 'reference data is readable'));
+});
+
+test('R3 §4: the demo clinic has the cases the brief asks for', async () => {
+  const n = async (sql) => (await db.get(sql)).n;
+  assert.ok(await n('SELECT count(*)::int AS n FROM patient WHERE home_clinic_id = 1') >= 65);
+  assert.equal(await n('SELECT count(*)::int AS n FROM doctor WHERE clinic_id = 1'), 5);
+  assert.ok(await n("SELECT count(*)::int AS n FROM user_account WHERE clinic_id = 1 AND role = 'assistant'") >= 2);
+  assert.equal(await n("SELECT count(*)::int AS n FROM patient WHERE name = 'Mohamed Ali'"), 2);
+  assert.ok(await n('SELECT count(*)::int AS n FROM (SELECT phone FROM patient GROUP BY phone HAVING count(*) > 1) x') >= 1);
+  assert.ok(await n(`SELECT count(*)::int AS n FROM visit WHERE visit_date < '${addDays(ymd(), -50)}'`) > 20, 'eight weeks of visits');
+  assert.ok(await n(`SELECT count(*)::int AS n FROM appointment WHERE status = 'no_show' AND starts_at >= '${addDays(ymd(), -6)}'`) >= 2);
+  assert.ok(await n(`SELECT count(*)::int AS n FROM appointment WHERE is_walk_in AND starts_at LIKE '${ymd()}%'`) >= 2);
+  assert.ok(await n("SELECT count(*)::int AS n FROM access_grant WHERE revoked_at IS NOT NULL") >= 1);
+  assert.ok(await n(`SELECT count(*)::int AS n FROM follow_up WHERE due_date = '${ymd()}'`) >= 1);
+  assert.ok(await n(`SELECT count(*)::int AS n FROM follow_up WHERE due_date < '${ymd()}' AND status IN ('open', 'no_answer')`) >= 1);
+  assert.ok(await n("SELECT count(*)::int AS n FROM follow_up WHERE status = 'rebooked'") >= 1);
+  assert.ok(await n('SELECT count(*)::int AS n FROM visit_charge WHERE NOT paid') >= 5);
+});

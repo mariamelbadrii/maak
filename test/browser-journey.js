@@ -19,6 +19,8 @@ async function axe(page, name) {
 (async () => {
   await fetch(B + '/db/api/reset', { method: 'POST', headers: { authorization: 'Basic ' + Buffer.from('examiner@maak.example:' + PW).toString('base64') } });
   const browser = await chromium.launch();
+  // Clinic time is Cairo (time.js); a browser on UTC would disagree about "today" around midnight.
+  const newContext = browser.newContext.bind(browser); browser.newContext = (o = {}) => newContext({ timezoneId: 'Africa/Cairo', ...o });
   const errors = [];
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   const page = await ctx.newPage();

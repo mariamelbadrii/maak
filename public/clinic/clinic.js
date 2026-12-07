@@ -3,7 +3,7 @@
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, ymd, addDays, daysBetween, fmtDate, fmtLong,
   fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog, bellButton,
-  typeKey, typeIcon, typeMark, place, allergyStatus, allergyText, allergyBanner } from '/shared.js';
+  typeKey, typeIcon, typeMark, place, allergyStatus, allergyText, allergyBanner, allergyLine, codedName, picker } from '/shared.js';
 import * as more from '/clinic/more.js';
 const moreViews = more; // `more` is also a local name in apptActions
 
@@ -431,14 +431,17 @@ const profileFields = (p = {}) => {
     <div class="allergy-radios" role="radiogroup">
       ${['none', 'recorded', 'unknown'].map((k) => html`<label class="check"><input type="radio" name="allergy_status" value="${k}" ${st === k ? raw('checked') : ''}> ${t(`allergy.st.${k}`)}</label>`)}
     </div>
-    <div class="field" style="margin-top:.4rem"><label for="pf-all">${t('allergy.which')}</label><textarea id="pf-all" name="allergies" rows="2" aria-describedby="pf-all-h">${p.allergies || ''}</textarea>
-      <span class="hint" id="pf-all-h">${t('allergy.which.hint')}</span></div>
+    ${p.allergies || !(p.coded && p.coded.allergies.length) ? html`<div class="field" style="margin-top:.4rem"><label for="pf-all">${p.coded ? t('allergy.which.old') : t('allergy.which')}</label><textarea id="pf-all" name="allergies" rows="2" aria-describedby="pf-all-h">${p.allergies || ''}</textarea>
+      <span class="hint" id="pf-all-h">${p.coded ? t('allergy.which.old.hint') : t('allergy.which.hint')}</span></div>` : ''}
   </fieldset>
-  ${!isDoctor() ? html`<p class="hint">${t('profile.desk.note')}</p>` : html`<div class="grid2">
-    <div class="field"><label for="pf-chr">${t('profile.chronic')}</label><textarea id="pf-chr" name="chronic_conditions" rows="2">${p.chronic_conditions || ''}</textarea></div>
-    <div class="field"><label for="pf-med">${t('profile.meds')}</label><textarea id="pf-med" name="current_medications" rows="2">${p.current_medications || ''}</textarea></div>
-    <div class="field"><label for="pf-his">${t('profile.history')}</label><textarea id="pf-his" name="medical_history" rows="2">${p.medical_history || ''}</textarea></div>
-  </div>`}`;
+  ${!isDoctor() ? html`<p class="hint">${t('profile.desk.note')}</p>` : html`
+  <div class="field"><label for="pf-his">${t('profile.history')}</label><textarea id="pf-his" name="medical_history" rows="2">${p.medical_history || ''}</textarea></div>
+  ${p.chronic_conditions || p.current_medications ? html`<fieldset><legend>${t('coded.legacy')}</legend>
+    <p class="hint" id="pf-leg-h">${t('coded.legacy.hint')}</p>
+    <div class="grid2">
+    <div class="field"><label for="pf-chr">${t('profile.chronic')}</label><textarea id="pf-chr" name="chronic_conditions" rows="2" aria-describedby="pf-leg-h">${p.chronic_conditions || ''}</textarea></div>
+    <div class="field"><label for="pf-med">${t('profile.meds')}</label><textarea id="pf-med" name="current_medications" rows="2" aria-describedby="pf-leg-h">${p.current_medications || ''}</textarea></div>
+  </div></fieldset>` : ''}`}`;
 };
 // Typing an allergy picks "recorded" for you.
 function wireAllergy(root) {
@@ -536,13 +539,7 @@ async function viewPatient(id) {
       <aside aria-label="${t('patient.side')}">
         <section class="card" aria-labelledby="prof-h">
           <div class="row"><h2 id="prof-h" style="flex:1">${t('profile.h')}</h2>${!shared && !profileWithheld(r) ? html`<button class="btn small" type="button" id="prof-edit">${icon.edit}${t('edit')}</button>` : ''}</div>
-          ${profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('withheld.card')}</span></p>` : html`<dl class="kv stacked">
-            <dt>${t('profile.allergies')}</dt><dd>${allergyText(prof)}</dd>
-            ${prof.allergies_only || (!isDoctor()) ? '' : html`
-            <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
-            <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
-            <dt>${t('profile.history')}</dt><dd>${prof.medical_history || t('none.recorded')}</dd>`}
-          </dl>`}
+          ${profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('withheld.card')}</span></p>` : codedCard(prof, !shared && !!r.profile)}
           ${!isDoctor() && !profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('profile.desk.note')}</span></p>` : ''}
           ${prof.updated_at ? html`<p class="small muted">${t('updated.by', { when: fmtStamp(prof.updated_at), who: prof.updated_by })}</p>` : ''}
         </section>
@@ -577,6 +574,7 @@ async function viewPatient(id) {
   }; });
   if ($('#p-book')) $('#p-book').onclick = () => bookDialog({ patient: { patient_id: p.patient_id, name: p.name, name_ar: p.name_ar, mrn: p.mrn } });
   if ($('#prof-edit')) $('#prof-edit').onclick = () => editProfile(p, prof);
+  wireCoded(p);
   if ($('#p-login')) $('#p-login').onclick = () => patientLogin(p);
   function wirePrint() { $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=clinic&lang=${lang}`, '_blank'); }); }
   wirePrint();
@@ -623,10 +621,106 @@ function visitCard(v) {
   </article>`;
 }
 
-const rxTable = (rx) => html`<div class="table-wrap" style="margin-top:.8rem"><table class="data rx">
+const rxTable = (rx) => html`<div class="table-wrap" style="margin-top:.8rem" tabindex="0" role="region" aria-label="${t('rx.h')}"><table class="data rx">
   <caption class="cap">${icon.pill} ${t('rx.h')}</caption>
   <thead><tr><th scope="col">${t('rx.drug')}</th><th scope="col">${t('rx.dose')}</th><th scope="col">${t('rx.route')}</th><th scope="col">${t('rx.freq')}</th><th scope="col">${t('rx.duration')}</th><th scope="col">${t('rx.instr')}</th></tr></thead>
   <tbody>${rx.map((r) => html`<tr><td><b>${r.drug}</b></td><td>${r.dose || ''}</td><td>${r.route ? t(`route.${r.route}`) : ''}</td><td>${r.frequency || ''}</td><td>${r.duration || ''}</td><td>${r.instructions || ''}</td></tr>`)}</tbody></table></div>`;
+
+// ---------------------------------------------------------------- coded clinical profile (round three §3)
+// Picked from a list, with "Not in the list — add as text" as the way out. What was typed before the
+// lists existed stays where it is, labelled, until a clinician re-enters it properly.
+const CODED = {
+  allergies: { h: 'profile.allergies', add: 'coded.add.allergy', search: 'coded.search.allergy', url: '/api/ref/allergens', min: 0, ref: 'allergen_id' },
+  conditions: { h: 'profile.chronic', add: 'coded.add.condition', search: 'coded.search.condition', url: '/api/ref/conditions', min: 1, ref: 'condition_id', legacy: 'chronic_conditions' },
+  medications: { h: 'profile.meds', add: 'coded.add.medication', search: 'coded.search.drug', url: '/api/ref/drugs', min: 2, ref: 'drug_id', legacy: 'current_medications' },
+};
+const shortDrug = (d) => String(d.trade_name || '').replace(/\s+\d.*$/, '').trim() || d.trade_name;
+const drugOption = (d) => html`<b>${d.trade_name}</b><span class="pk-sub">${d.ingredients || t('coded.noingr')}${d.route ? ` · ${d.route.toLowerCase()}` : ''}</span>`;
+const PICK_LABEL = {
+  allergies: (a) => html`<b>${pick(a.label, a.label_ar)}</b><span class="pk-sub">${t(`ak.${a.kind}`)}</span>`,
+  conditions: (c) => html`<b>${pick(c.label, c.label_ar)}</b><span class="pk-sub ltr">${c.icd10 || ''}</span>`,
+  medications: drugOption,
+};
+function codedItem(kind, x, editable) {
+  const name = codedName(x);
+  const main = kind === 'allergies' ? allergyLine(x)
+    : kind === 'conditions' ? html`${name}${x.icd10 ? html` <span class="code-tag ltr">${x.icd10}</span>` : ''}${x.since ? html` <span class="muted small">${t('coded.since.v', { v: x.since })}</span>` : ''}`
+      : html`${x.trade_name ? shortDrug(x) : name}${x.dose || x.frequency ? html` <span class="small">${[x.dose, x.frequency].filter(Boolean).join(', ')}</span>` : ''}${x.ingredients ? html`<span class="pk-sub">${x.ingredients}</span>` : ''}`;
+  return html`<li class="${x.active === false ? 'past' : ''}"><span class="ci-main">${main}${!x[CODED[kind].ref] ? html` <span class="tag neutral">${t('coded.typed')}</span>` : ''}${x.active === false ? html` <span class="tag neutral">${t(kind === 'medications' ? 'coded.stopped' : 'coded.past')}</span>` : ''}</span>
+    ${editable ? html`<span class="ci-act">${kind !== 'allergies' ? html`<button type="button" class="btn small ghost" data-coded-toggle="${kind}:${x.id}:${x.active === false ? 1 : 0}">${t(x.active === false ? 'coded.markactive' : kind === 'medications' ? 'coded.markstopped' : 'coded.markpast')}<span class="sr-only"> — ${name}</span></button>` : ''}
+      <button type="button" class="btn small ghost" data-coded-del="${kind}:${x.id}" aria-label="${t('coded.remove', { name })}">${icon.trash}</button></span>` : ''}</li>`;
+}
+function codedCard(prof, editable) {
+  const c = prof.coded || { allergies: [], conditions: null, medications: null };
+  const st = allergyStatus(prof);
+  const block = (kind) => {
+    const k = CODED[kind];
+    const list = c[kind] || [];
+    const legacy = k.legacy ? prof[k.legacy] : kind === 'allergies' ? prof.allergies : null;
+    return html`<div class="coded-block" data-kind="${kind}">
+      <div class="row coded-h"><h3 id="ch-${kind}">${t(k.h)}</h3>${editable ? html`<button type="button" class="btn small" data-coded-add="${kind}">${icon.plus || '+'}${t(k.add)}</button>` : ''}</div>
+      ${list.length ? html`<ul class="coded-list" aria-labelledby="ch-${kind}">${list.map((x) => codedItem(kind, x, editable))}</ul>`
+    : kind === 'allergies' ? html`<p class="small">${st === 'recorded' && legacy ? '' : allergyText(prof)}</p>` : !legacy ? html`<p class="small muted">${t('none.recorded')}</p>` : ''}
+      ${legacy ? html`<p class="small legacy"><span class="muted">${t('coded.legacy')}:</span> ${legacy}</p>` : ''}
+    </div>`;
+  };
+  return html`${block('allergies')}
+    ${c.conditions ? block('conditions') : ''}
+    ${c.medications ? block('medications') : ''}
+    ${c.conditions ? html`<div class="coded-block"><h3>${t('profile.history')}</h3><p class="small">${prof.medical_history || t('none.recorded')}</p></div>` : ''}`;
+}
+function wireCoded(p) {
+  $$('[data-coded-add]').forEach((b) => { b.onclick = () => addCoded(p, b.dataset.codedAdd); });
+  $$('[data-coded-del]').forEach((b) => { b.onclick = async () => {
+    const [kind, item] = b.dataset.codedDel.split(':');
+    const name = b.closest('li').querySelector('.ci-main').textContent.trim().split('\n')[0];
+    if (!(await confirmDialog({ title: t('coded.remove', { name }), text: t('coded.remove.text'), ok: t('remove'), danger: true }))) return;
+    try { await api('DELETE', `/api/clinic/patients/${p.patient_id}/${kind}/${item}`); toast(t('saved')); route(); } catch (e) { toast(e.message); }
+  }; });
+  $$('[data-coded-toggle]').forEach((b) => { b.onclick = async () => {
+    const [kind, item, on] = b.dataset.codedToggle.split(':');
+    try { await api('PUT', `/api/clinic/patients/${p.patient_id}/${kind}/${item}`, { active: on === '1' }); toast(t('saved')); route(); } catch (e) { toast(e.message); }
+  }; });
+}
+function addCoded(p, kind) {
+  const k = CODED[kind];
+  let chosen = null;
+  const extra = kind === 'allergies' ? html`<div class="grid2">
+      <div class="field"><label for="ca-sev">${t('sev.label')}</label><select id="ca-sev" name="severity"><option value="">—</option>${['mild', 'moderate', 'severe'].map((x) => html`<option value="${x}">${t(`sev.${x}`)}</option>`)}</select></div>
+      <div class="field"><label for="ca-re">${t('coded.reaction')}</label><input id="ca-re" name="reaction" type="text" maxlength="200" placeholder="${t('coded.reaction.ph')}"></div></div>`
+    : kind === 'conditions' ? html`<div class="field"><label for="ca-since">${t('coded.since')}</label><input id="ca-since" name="since" type="text" maxlength="40" placeholder="${t('coded.since.ph')}"></div>`
+      : html`<div class="grid2"><div class="field"><label for="ca-dose">${t('rx.dose')}</label><input id="ca-dose" name="dose" type="text" maxlength="60"></div>
+      <div class="field"><label for="ca-freq">${t('rx.freq')}</label><input id="ca-freq" name="frequency" type="text" maxlength="80"></div>
+      <div class="field"><label for="ca-start">${t('coded.started')}</label><input id="ca-start" name="started_on" type="text" maxlength="40" placeholder="${t('coded.since.ph')}"></div></div>`;
+  const dlg = openDialog({
+    title: t(k.add),
+    body: html`<form id="caf" class="stack" novalidate>
+      <div class="field picker-field"><label for="ca-q" id="ca-q-l">${t(k.search)}</label><input id="ca-q" type="text" aria-describedby="ca-q-h">
+        <span class="hint" id="ca-q-h">${t(kind === 'medications' ? 'coded.drug.hint' : 'coded.pick.hint')}</span></div>
+      <p id="ca-chosen" class="chosen" role="status" aria-live="polite"></p>
+      ${extra}<div id="caf-err"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="caf" class="btn primary">${t('save')}</button>`,
+  });
+  const q = $('#ca-q', dlg);
+  picker(q, {
+    minChars: k.min,
+    search: (text) => api('GET', `${k.url}?q=${encodeURIComponent(text)}`),
+    label: PICK_LABEL[kind],
+    onPick: (it) => {
+      chosen = it;
+      q.value = it.free_text || (kind === 'medications' ? shortDrug(it) : pick(it.label, it.label_ar));
+      $('#ca-chosen', dlg).innerHTML = html`${icon.check} ${t('coded.chosen')} <b>${it.free_text ? html`${it.free_text} <span class="tag neutral">${t('coded.typed')}</span>` : kind === 'medications' ? it.trade_name : pick(it.label, it.label_ar)}</b>`.s;
+    },
+  });
+  q.addEventListener('input', () => { if (chosen && q.value.trim() !== (chosen.free_text || '')) { chosen = null; $('#ca-chosen', dlg).textContent = ''; } });
+  setTimeout(() => q.focus(), 30);
+  $('#caf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!chosen) { q.setAttribute('aria-invalid', 'true'); return showError($('#caf-err', dlg), new Error(t('coded.choose'))); }
+    const body = { ...formData(ev.target), ...(chosen.free_text ? { free_text: chosen.free_text } : { [k.ref]: chosen[k.ref] }) };
+    try { await api('POST', `/api/clinic/patients/${p.patient_id}/${kind}`, body); dlg.close(); toast(t('saved')); route(); } catch (e) { showError($('#caf-err', dlg), e); }
+  };
+}
 
 function editProfile(p, prof) {
   const dlg = openDialog({
@@ -723,6 +817,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
     </form>`.s;
 
   const rows = $('#rx-rows');
+  let rxSeq = 0;
   const renumber = () => $$('.rx-row', rows).forEach((row, i) => {
     row.setAttribute('aria-label', t('rx.line', { n: i + 1 }));
     row.querySelector('.rx-del').setAttribute('aria-label', t('rx.remove', { n: i + 1 }));
@@ -732,7 +827,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
     div.className = 'rx-row';
     div.setAttribute('role', 'group');
     div.innerHTML = html`
-      <label class="field">${t('rx.drug')}<input name="drug" type="text" value="${r.drug || ''}"></label>
+      <span class="field rx-drug"><label for="rxd-${++rxSeq}">${t('rx.drug')}</label><input id="rxd-${rxSeq}" name="drug" type="text" value="${r.drug || ''}"><input type="hidden" name="drug_id" value="${r.drug_id || ''}"></span>
       <label class="field">${t('rx.dose')}<input name="dose" type="text" value="${r.dose || ''}"></label>
       <label class="field">${t('rx.route')}<select name="route"><option value="">—</option>${ME.lists.routes.map((x) => html`<option value="${x}" ${r.route === x ? raw('selected') : ''}>${t(`route.${x}`)}</option>`)}</select></label>
       <label class="field">${t('rx.freq')}<input name="frequency" type="text" value="${r.frequency || ''}"></label>
@@ -740,6 +835,28 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
       <label class="field wide">${t('rx.instr')}<input name="instructions" type="text" value="${r.instructions || ''}"></label>
       <button type="button" class="btn small ghost rx-del">${icon.trash}</button>`.s;
     div.querySelector('.rx-del').onclick = () => { div.remove(); renumber(); $('#rx-add').focus(); };
+    const warn = document.createElement('div');
+    warn.className = 'rx-warn'; warn.setAttribute('role', 'status'); warn.setAttribute('aria-live', 'polite');
+    div.append(warn);
+    const drug = div.querySelector('[name=drug]'); const did = div.querySelector('[name=drug_id]');
+    // Checked the moment a medicine is chosen, so the warning is on screen before the dose is typed.
+    const check = async () => {
+      const q = drug.value.trim();
+      if (!q) { warn.innerHTML = ''; return; }
+      try {
+        const w = await api('GET', `/api/clinic/patients/${p.patient_id}/drug-check?drug=${encodeURIComponent(q)}${did.value ? `&drug_id=${did.value}` : ''}${v ? `&visit=${v.visit_id}` : ''}`);
+        warn.innerHTML = w.length ? html`<div class="msg ${w.some((x) => x.kind === 'allergy') ? 'error' : 'warn'}">${icon.alert}<div>${w.map((x) => html`<div><b>${x.kind === 'allergy' ? (x.severity === 'severe' ? t('dw.allergy.severe') : t('dw.allergy')) : t('dw.duplicate')}:</b> ${pick(x.detail, x.detail_ar)}</div>`)}</div></div>`.s : '';
+      } catch { warn.innerHTML = ''; }
+    };
+    picker(drug, {
+      minChars: 2, free: false,
+      search: (text) => api('GET', `/api/ref/drugs?q=${encodeURIComponent(text)}`),
+      label: drugOption,
+      onPick: (d) => { drug.value = shortDrug(d); did.value = d.drug_id; div.dataset.ingr = d.ingredients || ''; check(); },
+    });
+    drug.addEventListener('input', () => { did.value = ''; });
+    drug.addEventListener('change', () => { if (!did.value) check(); });
+    if (r.drug) check();
     rows.append(div);
     renumber();
     return div;

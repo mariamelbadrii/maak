@@ -1,0 +1,9 @@
+egyptian-drugs.csv
+
+The Egyptian Drug Authority register as published by github.com/free757/egyptian-drug-database
+(commit 65afee30bd5f37ae7e13c89826cd53dbb03c31f8), released under CC0-1.0 (public domain dedication).
+25,070 rows. Columns: commercial_name_en, commercial_name_ar, scientific_name, manufacturer, drug_class, route, price_egp.
+
+commercial_name_ar is a phonetic transliteration of the English trade name, used in Ma'ak only as a search
+alias, never shown as the official Arabic name. The dataset carries no ATC codes. Informational use only:
+verify against the Egyptian Drug Authority and a pharmacist before clinical use.

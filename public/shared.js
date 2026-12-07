@@ -165,6 +165,7 @@ export const icon = {
   calendar: I('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
   users: I('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'),
   phone: I('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>'),
+  pin: I('<path d="M12 21s-7-6.1-7-11.5a7 7 0 0 1 14 0C19 14.9 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
   key: I('<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>'),
   plus: I('<path d="M12 5v14M5 12h14"/>'),
   left: I('<path d="m15 18-6-6 6-6"/>'),
@@ -345,13 +346,128 @@ export const bellButton = (n) => html`<a class="btn ghost bell" href="#/notifica
 // 'recorded' is the only one that warns (amber, named). 'unknown' is a neutral prompt to ask, because
 // "not asked" and "none" mean different things to a prescriber. 'none' raises nothing.
 export const allergyStatus = (prof) => (prof && prof.allergy_status) || 'unknown';
+// Coded entries (round three §3) carry a label from the list, or the text typed when it was not on it.
+export const codedName = (x) => pick(x.label || x.trade_name || x.free_text, x.label_ar || x.free_text);
+const codedAllergies = (prof) => (prof && prof.coded && prof.coded.allergies) || [];
+export const allergyLine = (a) => html`<span class="allergy-item${a.severity === 'severe' ? ' severe' : ''}">${codedName(a)}${a.severity ? html` <span class="sev">(${t(`sev.${a.severity}`)}${a.reaction ? `, ${a.reaction}` : ''})</span>` : a.reaction ? ` (${a.reaction})` : ''}</span>`;
 export const allergyText = (prof) => {
   const st = allergyStatus(prof);
-  return st === 'recorded' ? prof.allergies : st === 'none' ? t('allergy.none') : t('allergy.unknown');
+  if (st !== 'recorded') return st === 'none' ? t('allergy.none') : t('allergy.unknown');
+  const list = codedAllergies(prof);
+  return html`${list.map((a, i) => html`${i ? '; ' : ''}${allergyLine(a)}`)}${prof.allergies ? html`${list.length ? '; ' : ''}${prof.allergies}` : ''}`;
 };
 export const allergyBanner = (prof) => {
   const st = allergyStatus(prof);
-  if (st === 'recorded') return html`<div class="msg warn" role="note">${icon.alert}<div><b>${t('profile.allergies')}:</b> ${prof.allergies}</div></div>`;
+  if (st === 'recorded') return html`<div class="msg warn" role="note">${icon.alert}<div><b>${t('profile.allergies')}:</b> ${allergyText(prof)}</div></div>`;
   if (st === 'unknown') return html`<div class="msg neutral" role="note">${icon.info}<div><b>${t('allergy.unknown')}.</b> ${t('allergy.ask')}</div></div>`;
   return '';
 };
+
+
+// ---------------------------------------------------------------- pick from a list (round three §3)
+// An ARIA 1.2 combobox: the input owns a listbox; arrow keys move aria-activedescendant, Enter picks,
+// Escape closes. The last option is always "Not in the list — add as text", because a clinician who
+// cannot find a term and has no way out will put it in the wrong field.
+//   picker(input, { search: async (q) => items, label: (item) => html, onPick: (item | {free_text}) => void })
+let pickerSeq = 0;
+export function picker(input, { search, label, onPick, minChars = 1, free = true }) {
+  const n = ++pickerSeq;
+  const list = document.createElement('ul');
+  list.id = `pk-${n}`;
+  list.className = 'picker-list';
+  list.setAttribute('role', 'listbox');
+  list.hidden = true;
+  if (input.labels && input.labels[0]) list.setAttribute('aria-labelledby', input.labels[0].id || (input.labels[0].id = `pkl-${n}`));
+  input.after(list);
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-controls', list.id);
+  input.setAttribute('autocomplete', 'off');
+  let items = []; let active = -1; let seq = 0; let timer = null;
+  const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); active = -1; };
+  const opts = () => $$('[role=option]', list);
+  const setActive = (i) => {
+    const o = opts(); if (!o.length) return;
+    active = (i + o.length) % o.length;
+    o.forEach((x, j) => x.setAttribute('aria-selected', j === active ? 'true' : 'false'));
+    input.setAttribute('aria-activedescendant', o[active].id);
+    o[active].scrollIntoView({ block: 'nearest' });
+  };
+  const choose = (i) => {
+    const q = input.value.trim();
+    const it = i < items.length ? items[i] : { free_text: q };
+    if (!it.free_text || q) onPick(it);
+    close();
+  };
+  const render = () => {
+    const q = input.value.trim();
+    list.innerHTML = html`${items.map((it, i) => html`<li role="option" id="pk-${n}-${i}" aria-selected="false" data-i="${i}">${label(it)}</li>`)}${free && q
+      ? html`<li role="option" id="pk-${n}-free" aria-selected="false" class="pk-free" data-i="${items.length}">${t('pick.free', { q })}</li>` : ''}`;
+    list.hidden = !list.children.length;
+    input.setAttribute('aria-expanded', list.hidden ? 'false' : 'true');
+    active = -1;
+  };
+  const run = async () => {
+    const q = input.value.trim(); const my = ++seq;
+    if (q.length < minChars) { items = []; render(); return; }
+    try { const r = await search(q); if (my === seq) { items = r || []; render(); } } catch { /* the free-text option still works */ }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 160); });
+  input.addEventListener('focus', () => { if (minChars === 0 && !input.value) run(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (list.hidden) run(); else setActive(active + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(active - 1); }
+    else if (e.key === 'Enter' && !list.hidden && active >= 0) { e.preventDefault(); choose(active); }
+    else if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  list.addEventListener('mousedown', (e) => e.preventDefault());
+  list.addEventListener('click', (e) => { const li = e.target.closest('[role=option]'); if (li) choose(Number(li.dataset.i)); });
+  input.addEventListener('blur', () => setTimeout(close, 120));
+  return { close };
+}
+
+
+// ---------------------------------------------------------------- clinics on a map (round three §1)
+// Links, not an embedded Google map: a Maps URL needs no key, and nothing reaches Google until the
+// patient taps it (an embed would tell Google which clinic they were looking at the moment the screen
+// opened). The optional map is OpenStreetMap, loaded only after "Show map" is pressed.
+const coords = (o) => {
+  const lat = Number(o && (o.lat ?? o.clinic_lat)); const lng = Number(o && (o.lng ?? o.clinic_lng));
+  return Number.isFinite(lat) && Number.isFinite(lng) && (lat || lng) ? [lat, lng] : null;
+};
+const directionsUrl = (o, name) => {
+  const c = coords(o);
+  const dest = c ? `${c[0]},${c[1]}` : encodeURIComponent([name, o.address || o.clinic_address, o.area || o.clinic_area].filter(Boolean).join(', '));
+  return `https://www.google.com/maps/dir/?api=1&destination=${dest}`;
+};
+const telOf = (o) => String((o && (o.phone || o.clinic_phone)) || '').replace(/[^\d+]/g, '');
+// Two small links where a clinic is named on a visit, a grant or a request.
+export const placeLinks = (o, name) => {
+  if (!o || (!coords(o) && !place(o) && !telOf(o))) return '';
+  return html`<p class="place-links small">${coords(o) || place(o) ? html`<a href="${directionsUrl(o, name)}" target="_blank" rel="noopener noreferrer">${icon.pin || ''}${t('map.directions')}<span class="sr-only"> — ${name} (${t('map.newtab')})</span></a>` : ''}
+    ${telOf(o) ? html`<a href="tel:${telOf(o)}">${icon.phone}${t('map.call')}<span class="sr-only"> — ${name}</span></a>` : ''}</p>`;
+};
+// The clinic card's two actions, and "Show map" when the clinic has coordinates.
+export const placeActions = (o, name, key) => {
+  if (!o) return '';
+  const c = coords(o);
+  return html`<div class="place-actions">
+    ${c || place(o) ? html`<a class="btn small primary" href="${directionsUrl(o, name)}" target="_blank" rel="noopener noreferrer">${icon.pin || ''}${t('map.directions')}<span class="sr-only"> — ${name} (${t('map.newtab')})</span></a>` : ''}
+    ${telOf(o) ? html`<a class="btn small" href="tel:${telOf(o)}">${icon.phone}${t('map.call')}<span class="sr-only"> — ${name}</span></a>` : ''}
+    ${c ? html`<button type="button" class="btn small ghost" data-map="${c[0]},${c[1]}" data-map-name="${name}" aria-expanded="false" aria-controls="map-${key}">${t('map.show')}<span class="sr-only"> — ${name}</span></button>` : ''}
+  </div>${c ? html`<div class="map-box" id="map-${key}" hidden></div>` : ''}`;
+};
+export function wireMaps(root = document) {
+  $$('[data-map]', root).forEach((b) => { b.onclick = () => {
+    const box = document.getElementById(b.getAttribute('aria-controls'));
+    const open = b.getAttribute('aria-expanded') === 'true';
+    if (open) { box.hidden = true; box.innerHTML = ''; b.setAttribute('aria-expanded', 'false'); b.firstChild.textContent = t('map.show'); return; }
+    const [lat, lng] = b.dataset.map.split(',').map(Number);
+    const bbox = [lng - 0.008, lat - 0.005, lng + 0.008, lat + 0.005].map((x) => x.toFixed(5)).join(',');
+    box.innerHTML = html`<iframe title="${t('map.frame', { name: b.dataset.mapName })}" loading="lazy" referrerpolicy="no-referrer"
+      src="https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lng}"></iframe>
+      <p class="small muted">${t('map.osm')}</p>`.s;
+    box.hidden = false; b.setAttribute('aria-expanded', 'true'); b.firstChild.textContent = t('map.hide');
+  }; });
+}

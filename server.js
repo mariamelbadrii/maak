@@ -20,6 +20,7 @@ const QRCode = require('qrcode');
 
 const dbm = require('./db');
 const { seed, STAFF, PATIENTS, PASSWORD } = require('./seed');
+const { loadReference, allergyMatches, ingredientList } = require('./reference-clinical');
 const auth = require('./auth');
 const explorer = require('./explorer');
 const { ymd, stamp, addDays } = require('./time');
@@ -36,6 +37,7 @@ class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
 }
 const bad = (msg, ar, code) => new HttpError(400, msg, { ar, code });
+const notFound = (en, ar) => new HttpError(404, en, { code: 'not_found', ar });
 const str = (v, max = 4000) => (v === undefined || v === null ? '' : String(v)).trim().slice(0, max);
 const opt = (v, max) => str(v, max) || null;
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
@@ -170,7 +172,9 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   async function saveProfile(t, pid, b, who, role) {
     const a = opt(b.allergies, 1000);
     let st = ALLERGY.includes(b.allergy_status) ? b.allergy_status : (a ? 'recorded' : 'unknown');
-    if (st === 'recorded' && !a) throw bad('Name the allergy, or choose “No known allergies”', 'اكتب نوع الحساسية، أو اختر «لا حساسية معروفة»');
+    const coded = (await t.get('SELECT COUNT(*)::int AS n FROM patient_allergy WHERE patient_id = @p', { p: pid })).n;
+    if (st === 'recorded' && !a && !coded) throw bad('Name the allergy, or choose “No known allergies”', 'اكتب نوع الحساسية، أو اختر «لا حساسية معروفة»');
+    if (st !== 'recorded' && coded) throw bad('Remove the listed allergies first, then choose this', 'احذف الحساسيات المسجلة أولًا ثم اختر هذا');
     const f = { st, a: st === 'recorded' ? a : null, c: opt(b.chronic_conditions, 1000), m: opt(b.current_medications, 2000), h: opt(b.medical_history, 4000) };
     // The front desk may record allergies and nothing else; the database function enforces it.
     if (role === 'assistant') {
@@ -186,8 +190,31 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   }
   // The profile as I may see it: doctors and the patient read the row; the front desk gets allergies
   // only, from maak_profile_allergies(). Row Level Security decides which of the two answers.
-  const profileFor = async (t, pid) => (await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid }))
-    || (await t.get('SELECT *, true AS allergies_only FROM maak_profile_allergies(@p)', { p: pid })) || null;
+  const profileFor = async (t, pid) => {
+    const prof = (await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid }))
+      || (await t.get('SELECT *, true AS allergies_only FROM maak_profile_allergies(@p)', { p: pid })) || null;
+    if (prof) prof.coded = await codedFor(t, pid, !prof.allergies_only);
+    return prof;
+  };
+  // The coded entries (round three §3). Row Level Security decides again: the front desk's queries on
+  // conditions and medicines return nothing, and they are sent as null so the screen says "not shown"
+  // rather than "none".
+  async function codedFor(t, pid, clinical) {
+    const allergies = await t.all(`SELECT pa.id, pa.allergen_id, pa.free_text, pa.reaction, pa.severity, pa.recorded_at,
+                                          ar.label, ar.label_ar, ar.kind
+                                   FROM patient_allergy pa LEFT JOIN allergen_ref ar ON ar.allergen_id = pa.allergen_id
+                                   WHERE pa.patient_id = @p
+                                   ORDER BY CASE pa.severity WHEN 'severe' THEN 0 WHEN 'moderate' THEN 1 ELSE 2 END, pa.id`, { p: pid });
+    if (!clinical) return { allergies, conditions: null, medications: null };
+    const conditions = await t.all(`SELECT pc.id, pc.condition_id, pc.free_text, pc.since, pc.active, cr.icd10, cr.label, cr.label_ar
+                                    FROM patient_condition pc LEFT JOIN condition_ref cr ON cr.condition_id = pc.condition_id
+                                    WHERE pc.patient_id = @p ORDER BY pc.active DESC, pc.id`, { p: pid });
+    const medications = await t.all(`SELECT pm.id, pm.drug_id, pm.free_text, pm.dose, pm.frequency, pm.started_on, pm.active,
+                                            dr.trade_name, dr.ingredients, dr.drug_class
+                                     FROM patient_medication pm LEFT JOIN drug_ref dr ON dr.drug_id = pm.drug_id
+                                     WHERE pm.patient_id = @p ORDER BY pm.active DESC, pm.id`, { p: pid });
+    return { allergies, conditions, medications };
+  }
   async function issueLogin(t, patient, email) {
     const password = auth.newPassword();
     const r = await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r',
@@ -200,7 +227,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   // Visits as the current user may see them. RLS removes what they may not see.
   async function visitsFor(t, where, params) {
     const visits = await t.all(`
-      SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address,
+      SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
              vc.complaint, vc.examination, vc.diagnosis, vc.treatment_plan, pn.note AS private_note,
              (vc.visit_id IS NOT NULL) AS has_clinical
@@ -603,6 +630,97 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return profileFor(t, p.patient_id);
   });
 
+  // ---------------------------------------------------------------- coded clinical profile (round three §3)
+  // Type-ahead over the reference lists. Prefix search (LIKE 'q%') on an indexed lower-case key; Arabic
+  // input searches the Arabic labels (for drugs, the transliterated trade name: a search alias only).
+  const likeSafe = (q) => q.replace(/[%_\\]/g, '');
+  const qOf = (req) => likeSafe(str(req.query.q, 60).toLowerCase().replace(/\s+/g, ' ').trim());
+  route('get', '/api/ref/drugs', STAFF_ROLES, 'Search the Egyptian Drug Authority register (CC0 copy) by trade name, active ingredient or Arabic alias: ?q= (2+ letters). Up to 20.', async (req, t) => {
+    const q = qOf(req);
+    if (q.length < 2) return [];
+    if (HAS_ARABIC.test(q)) {
+      return t.all(`SELECT drug_id, trade_name, trade_name_ar, ingredients, drug_class, route FROM drug_ref WHERE trade_name_ar LIKE @q
+                    ORDER BY length(trade_name) LIMIT 20`, { q: `${q}%` });
+    }
+    return t.all(`SELECT drug_id, trade_name, trade_name_ar, ingredients, drug_class, route FROM (
+                    SELECT *, 0 AS rank FROM drug_ref WHERE search_key LIKE @q
+                    UNION ALL
+                    SELECT *, 1 AS rank FROM drug_ref WHERE ingredient_key LIKE @qi AND search_key NOT LIKE @q) x
+                  ORDER BY rank, (ingredients IS NULL), length(trade_name), trade_name LIMIT 20`, { q: `${q}%`, qi: `%|${q}%` });
+  });
+  route('get', '/api/ref/conditions', STAFF_ROLES, 'Search the conditions list (ICD-10 coded, about 220 entries): ?q= matches anywhere in the label (English or Arabic) or the start of the code.', async (req, t) => {
+    const q = qOf(req);
+    if (!q) return [];
+    return t.all(`SELECT condition_id, icd10, label, label_ar FROM condition_ref
+                  WHERE search_key LIKE @w OR lower(icd10) LIKE @q OR label_ar LIKE @w
+                  ORDER BY (search_key LIKE @q) DESC, length(label) LIMIT 20`, { q: `${q}%`, w: `%${q}%` });
+  });
+  route('get', '/api/ref/allergens', STAFF_ROLES, 'Search the allergen list (drug classes first, then drugs, foods, environment): ?q= matches the label or a member drug ("aspirin" finds NSAIDs and Salicylates). Empty q lists the drug classes.', async (req, t) => {
+    const q = qOf(req);
+    const order = `ORDER BY CASE kind WHEN 'drug_class' THEN 0 WHEN 'drug' THEN 1 WHEN 'food' THEN 2 WHEN 'environment' THEN 3 ELSE 4 END, label`;
+    if (!q) return t.all(`SELECT allergen_id, kind, label, label_ar FROM allergen_ref WHERE kind = 'drug_class' ${order}`);
+    return t.all(`SELECT allergen_id, kind, label, label_ar FROM allergen_ref
+                  WHERE search_key LIKE @w OR label_ar LIKE @w OR ingredient_terms LIKE @w ${order} LIMIT 20`, { w: `%${q}%` });
+  });
+
+  // Add, change or remove one coded entry. Who may write is the database's decision (the shared rules in
+  // schema-additive.sql): allergies, any staff member who may see them; conditions and medicines, doctors.
+  // A clinic that only reads the record through a grant cannot write: Row Level Security refuses.
+  const CODED = {
+    allergies: { table: 'patient_allergy', ref: 'allergen_id', refTable: 'allergen_ref', roles: STAFF_ROLES,
+      fields: (b) => ({ reaction: opt(b.reaction, 200), severity: ['mild', 'moderate', 'severe'].includes(b.severity) ? b.severity : null }) },
+    conditions: { table: 'patient_condition', ref: 'condition_id', refTable: 'condition_ref', roles: ['doctor'],
+      fields: (b) => ({ since: opt(b.since, 40) }) },
+    medications: { table: 'patient_medication', ref: 'drug_id', refTable: 'drug_ref', roles: ['doctor'],
+      fields: (b) => ({ dose: opt(b.dose, 60), frequency: opt(b.frequency, 80), started_on: opt(b.started_on, 40) }) },
+  };
+  for (const [kind, c] of Object.entries(CODED)) {
+    route('post', `/api/clinic/patients/:id/${kind}`, c.roles, `Add a coded ${kind.replace(/s$/, '')}: {${c.ref}} from the list, or {free_text} when it is not on the list.`, async (req, t) => {
+      const p = await patientOr403(t, req.params.id);
+      const b = req.body || {};
+      const ref = id(b[c.ref]) || null;
+      const free = ref ? null : opt(b.free_text, 200);
+      if (!ref && !free) throw bad('Choose from the list, or type it in', 'اختر من القائمة أو اكتبه');
+      if (ref && !(await t.get(`SELECT 1 AS x FROM ${c.refTable} WHERE ${c.ref} = @r`, { r: ref }))) throw bad('That item is not on the list', 'هذا العنصر غير موجود في القائمة');
+      const f = c.fields(b);
+      const cols = Object.keys(f);
+      const row = await t.get(`INSERT INTO ${c.table} (patient_id, ${c.ref}, free_text${cols.map((k) => `, ${k}`).join('')})
+                               VALUES (@p, @ref, @free${cols.map((k) => `, @${k}`).join('')}) RETURNING id`, { p: p.patient_id, ref, free, ...f });
+      if (kind === 'allergies') {
+        // A named allergy means the status is "recorded". The desk goes through its own function.
+        const cur = await profileFor(t, p.patient_id);
+        if (!cur || cur.allergy_status !== 'recorded') {
+          if (req.user.role === 'assistant') {
+            await t.get('SELECT maak_desk_set_allergies(@p, @st, @a, @at, @by) AS ok', { p: p.patient_id, st: 'recorded', a: cur ? cur.allergies : null, at: stamp(), by: req.user.display_name });
+          } else {
+            await t.run(`INSERT INTO patient_profile (patient_id, allergy_status, updated_at, updated_by) VALUES (@p, 'recorded', @at, @by)
+                         ON CONFLICT (patient_id) DO UPDATE SET allergy_status = 'recorded', updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+            { p: p.patient_id, at: stamp(), by: req.user.display_name });
+          }
+        }
+      } else {
+        await t.run(`INSERT INTO patient_profile (patient_id, updated_at, updated_by) VALUES (@p, @at, @by)
+                     ON CONFLICT (patient_id) DO UPDATE SET updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+        { p: p.patient_id, at: stamp(), by: req.user.display_name });
+      }
+      return { id: row.id, profile: await profileFor(t, p.patient_id) };
+    });
+    if (kind !== 'allergies') {
+      route('put', `/api/clinic/patients/:id/${kind}/:item`, c.roles, `Mark a ${kind.replace(/s$/, '')} active or past: {active}.`, async (req, t) => {
+        const p = await patientOr403(t, req.params.id);
+        const r = await t.run(`UPDATE ${c.table} SET active = @a WHERE id = @i AND patient_id = @p`, { a: req.body && req.body.active === true, i: id(req.params.item), p: p.patient_id });
+        if (!r.changes) throw notFound('Not found', 'غير موجود');
+        return profileFor(t, p.patient_id);
+      });
+    }
+    route('delete', `/api/clinic/patients/:id/${kind}/:item`, c.roles, `Remove a ${kind.replace(/s$/, '')} entered by mistake.`, async (req, t) => {
+      const p = await patientOr403(t, req.params.id);
+      const r = await t.run(`DELETE FROM ${c.table} WHERE id = @i AND patient_id = @p`, { i: id(req.params.item), p: p.patient_id });
+      if (!r.changes) throw notFound('Not found', 'غير موجود');
+      return profileFor(t, p.patient_id);
+    });
+  }
+
   route('post', '/api/clinic/patients/:id/login', STAFF_ROLES, 'Create or reset the patient’s app login. Returns a new password, shown once.', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
     const email = str((req.body && req.body.email) || p.email, 160).toLowerCase();
@@ -624,7 +742,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       throw bad('The follow-up date must be after the visit', 'يجب أن يكون موعد المتابعة بعد الزيارة');
     }
     const rx = (Array.isArray(b.prescriptions) ? b.prescriptions : []).map((r) => ({
-      drug: str(r.drug, 120), dose: opt(r.dose, 60), route: opt(r.route, 40), frequency: opt(r.frequency, 80),
+      drug: str(r.drug, 120), drug_id: id(r.drug_id) || null, dose: opt(r.dose, 60), route: opt(r.route, 40), frequency: opt(r.frequency, 80),
       duration: opt(r.duration, 60), instructions: opt(r.instructions, 300), safety_override: opt(r.safety_override, 300),
     })).filter((r) => r.drug || r.dose || r.frequency || r.duration || r.instructions);
     // Orders (tests, imaging, ECG, echo, operations) are sent with the visit like prescriptions;
@@ -660,14 +778,34 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return { v, rx, finalise, orders, vitals: hasVitals ? vitals : null, referral, chargeKind };
   }
 
-  // US-3.5, US-3.6: a string match on free text, not a drug-interaction database. It compares each
-  // medicine's name with the allergies in the profile and with medicines prescribed in the last 90 days
-  // on any visit this doctor may see (own clinic, or shared by the patient). A flagged line needs the
-  // doctor's reason, which is stored with the prescription.
+  // US-3.5, US-3.6. Two checks, and the warning says which one fired:
+  //  - coded allergies (round three §3): the medicine is looked up in the Egyptian Drug Authority
+  //    register, its ingredients split on "+", and each allergy matched by drug class text or by
+  //    ingredient. A penicillin-class allergy catches Augmentin; a string match would not. This is a
+  //    class and ingredient match against the national register, NOT a licensed interaction database.
+  //  - allergies typed before structured entry, and medicines prescribed in the last 90 days on any
+  //    visit this doctor may see: the older word match, kept so nothing recorded earlier is ignored.
+  // A flagged line needs the doctor's reason, which is stored with the prescription.
   const STOP = new Set(['known', 'drug', 'drugs', 'allergy', 'allergies', 'none', 'rash', 'contact', 'dermatitis', 'reaction', 'severe', 'mild']);
   const words = (s) => String(s || '').toLowerCase().split(/[^a-z\u0600-\u06ff]+/).filter((w) => w.length >= 4 && !STOP.has(w));
   const drugKey = (s) => words(s)[0] || '';
+  // The register entry for a prescription line: the one picked, else the best prefix match on the first
+  // word typed ("Augmentin 1 g" -> AUGMENTIN ...). null when the name is not in the register.
+  async function registerEntry(t, r) {
+    if (r.drug_id) { const d = await t.get('SELECT * FROM drug_ref WHERE drug_id = @d', { d: r.drug_id }); if (d) return d; }
+    const w = String(r.drug || '').toLowerCase().trim().split(/\s+/)[0] || '';
+    if (w.length < 4) return null;
+    return (await t.get(`SELECT * FROM drug_ref WHERE search_key LIKE @q ORDER BY (ingredients IS NULL), length(trade_name) LIMIT 1`, { q: `${w.replace(/[%_\\]/g, '')}%` }))
+      || (await t.get(`SELECT * FROM drug_ref WHERE ingredient_key LIKE @q ORDER BY length(ingredients), length(trade_name) LIMIT 1`, { q: `%|${w.replace(/[%_\\]/g, '')}%` })) || null;
+  }
+  const SEV = { severe: ['severe', 'شديدة'], moderate: ['moderate', 'متوسطة'], mild: ['mild', 'خفيفة'] };
   async function drugWarnings(t, patientId, rx, visitId) {
+    const coded = await t.all(`SELECT pa.*, ar.label, ar.label_ar, ar.kind, ar.drug_class, ar.ingredient_terms
+                               FROM patient_allergy pa LEFT JOIN allergen_ref ar ON ar.allergen_id = pa.allergen_id WHERE pa.patient_id = @p`, { p: patientId });
+    const onMeds = await t.all(`SELECT pm.free_text, dr.trade_name, dr.ingredients FROM patient_medication pm LEFT JOIN drug_ref dr ON dr.drug_id = pm.drug_id
+                                WHERE pm.patient_id = @p AND pm.active`, { p: patientId });
+    const entries = [];
+    for (const r of rx) entries.push(await registerEntry(t, r));
     const prof = await t.get('SELECT allergies FROM patient_profile WHERE patient_id = @p', { p: patientId });
     const allergyWords = words(prof && prof.allergies);
     const recent = await t.all(`
@@ -675,11 +813,29 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       WHERE v.patient_id = @p AND v.status = 'final' AND v.visit_id <> @v AND v.visit_date >= @since`,
     { p: patientId, v: visitId || 0, since: addDays(ymd(), -90) });
     const out = [];
-    rx.forEach((r, i) => {
+    rx.forEach((r0, i) => {
+      const reg = entries[i];
+      // A line picked from the register needs no typed name: the register's trade name stands in.
+      const r = r0.drug || !reg ? r0 : { ...r0, drug: reg.trade_name };
       const k = drugKey(r.drug);
       if (!k) return;
+      for (const m of allergyMatches(reg, r.drug, coded)) {
+        const why = m.why === 'class' ? [`same class: ${m.matched}`, `نفس الفئة: ${m.matched}`]
+          : m.why === 'ingredient' ? [`contains ${m.matched}`, `يحتوي على ${m.matched}`] : [`matches “${m.matched}”`, `يطابق «${m.matched}»`];
+        const sev = m.severity ? SEV[m.severity] : null;
+        out.push({ index: i, drug: r.drug, kind: 'allergy', coded: true, severity: m.severity || null, why: m.why,
+          detail: `${m.label}${sev ? ` (${sev[0]}${m.reaction ? `, ${m.reaction}` : ''})` : m.reaction ? ` (${m.reaction})` : ''} — ${why[0]}`,
+          detail_ar: `${m.label_ar}${sev ? ` (${sev[1]}${m.reaction ? `، ${m.reaction}` : ''})` : m.reaction ? ` (${m.reaction})` : ''} — ${why[1]}`,
+          register: reg ? { trade_name: reg.trade_name, ingredients: reg.ingredients, drug_class: reg.drug_class } : null });
+      }
       const hit = allergyWords.find((a) => a.includes(k) || k.includes(a) || (a.length >= 5 && k.length >= 5 && a.slice(0, 5) === k.slice(0, 5)));
-      if (hit) out.push({ index: i, drug: r.drug, kind: 'allergy', detail: prof.allergies });
+      if (hit && !out.some((x) => x.index === i && x.kind === 'allergy')) {
+        out.push({ index: i, drug: r.drug, kind: 'allergy', coded: false, detail: `${prof.allergies} (recorded before structured entry)`, detail_ar: `${prof.allergies} (مسجلة قبل الإدخال المنظم)` });
+      }
+      // Already taking it: an active medicine on the profile with a shared ingredient.
+      const mine = reg ? ingredientList(reg.ingredients) : [];
+      const taking = onMeds.find((m) => (mine.length && ingredientList(m.ingredients).some((x) => mine.includes(x))) || drugKey(m.free_text || m.trade_name) === k);
+      if (taking) out.push({ index: i, drug: r.drug, kind: 'duplicate', detail: `Already taking ${taking.trade_name || taking.free_text}`, detail_ar: `يتناول بالفعل ${taking.trade_name || taking.free_text}` });
       const dup = recent.find((x) => drugKey(x.drug) === k);
       if (dup) out.push({ index: i, drug: r.drug, kind: 'duplicate', detail: `${dup.drug} — ${dup.clinic_name}, ${dup.visit_date}` });
       if (rx.some((o, j) => j < i && drugKey(o.drug) === k)) out.push({ index: i, drug: r.drug, kind: 'duplicate', detail: 'Listed twice on this prescription' });
@@ -704,8 +860,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     }
     await t.run('DELETE FROM prescription WHERE visit_id = @id', { id: visitId });
     for (const r of rx) {
-      await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions, safety_override)
-                   VALUES (@id, @drug, @dose, @route, @frequency, @duration, @instructions, @safety_override)`, { id: visitId, ...r });
+      await t.run(`INSERT INTO prescription (visit_id, drug, drug_id, dose, route, frequency, duration, instructions, safety_override)
+                   VALUES (@id, @drug, @drug_id, @dose, @route, @frequency, @duration, @instructions, @safety_override)`, { id: visitId, ...r, drug_id: r.drug_id || null });
     }
   }
   async function writeVisitExtras(t, visitId, { orders, vitals, referral }) {
@@ -908,21 +1064,22 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const pid = req.user.patient_id;
     const patient = await t.get('SELECT * FROM patient WHERE patient_id = @p', { p: pid });
     const profile = await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid });
+    if (profile) profile.coded = await codedFor(t, pid, true);
     const visits = await visitsFor(t, 'v.patient_id = @p', { p: pid });
     const appointments = await t.all(`
-      SELECT a.appointment_id, a.starts_at, a.reason, a.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address,
+      SELECT a.appointment_id, a.starts_at, a.reason, a.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar
       FROM appointment a JOIN clinic c ON c.clinic_id = a.clinic_id JOIN doctor d ON d.doctor_id = a.doctor_id
       WHERE a.patient_id = @p AND a.status IN ('booked', 'checked_in') AND a.starts_at >= @today ORDER BY a.starts_at`, { p: pid, today: `${ymd()} 00:00` });
     const reminders = await t.all(`
-      SELECT f.follow_up_id, f.due_date, f.reason, f.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address,
+      SELECT f.follow_up_id, f.due_date, f.reason, f.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar
       FROM follow_up f JOIN clinic c ON c.clinic_id = f.clinic_id JOIN doctor d ON d.doctor_id = f.doctor_id
       WHERE f.patient_id = @p AND f.status IN ('open', 'no_answer', 'reached')
         AND NOT EXISTS (SELECT 1 FROM appointment a WHERE a.patient_id = f.patient_id AND a.clinic_id = f.clinic_id
                         AND a.status = 'booked' AND a.starts_at >= @today)
       ORDER BY f.due_date`, { p: pid, today: `${ymd()} 00:00` });
-    patient.home_clinic = await t.get('SELECT name, name_ar, area, address, phone FROM clinic WHERE clinic_id = @c', { c: patient.home_clinic_id });
+    patient.home_clinic = await t.get('SELECT name, name_ar, area, address, phone, lat, lng FROM clinic WHERE clinic_id = @c', { c: patient.home_clinic_id });
     return { patient, profile: profile || null, today: ymd(), visits, appointments, reminders };
   });
 
@@ -939,12 +1096,12 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       FROM access_code WHERE patient_id = @p AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()
       ORDER BY created_at DESC LIMIT 1`, p);
     const requests = await t.all(`
-      SELECT r.request_id, r.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, maak_staff_name(r.requested_by) AS requested_by,
+      SELECT r.request_id, r.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, c.phone, c.lat, c.lng, maak_staff_name(r.requested_by) AS requested_by,
              ${tsLocal('r.requested_at')} AS requested_at
       FROM access_request r JOIN clinic c ON c.clinic_id = r.clinic_id
       WHERE r.patient_id = @p AND r.status = 'pending' ORDER BY r.requested_at`, p);
     const clinics = await t.all(`
-      SELECT g.grant_id, g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, ${tsLocal('g.granted_at')} AS granted_at,
+      SELECT g.grant_id, g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, c.phone, c.lat, c.lng, ${tsLocal('g.granted_at')} AS granted_at,
              coalesce((SELECT array_agg(s.category ORDER BY s.category) FROM grant_scope s WHERE s.grant_id = g.grant_id), '{}') AS scope
       FROM access_grant g JOIN clinic c ON c.clinic_id = g.clinic_id WHERE g.patient_id = @p AND g.revoked_at IS NULL ORDER BY g.granted_at`, p);
     const history = await t.all(`
@@ -958,7 +1115,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       SELECT ${tsLocal('l.at')} AS at, l.action, c.name AS clinic_name, c.name_ar AS clinic_name_ar, maak_staff_name(l.user_id) AS by_name
       FROM access_log l JOIN clinic c ON c.clinic_id = l.clinic_id WHERE l.patient_id = @p ORDER BY l.at DESC LIMIT 40`, p);
     // The clinic that registered me reads my profile without a grant until I revoke it (round four §5).
-    const home = await t.get(`SELECT c.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address,
+    const home = await t.get(`SELECT c.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, c.phone, c.lat, c.lng,
                                      ${tsLocal('p.home_access_revoked_at')} AS revoked_at
                               FROM patient p JOIN clinic c ON c.clinic_id = p.home_clinic_id WHERE p.patient_id = @p`, p);
     return { code: code || null, requests, clinics, history, log, home: home || null };
@@ -1110,6 +1267,10 @@ function getApp() {
   if (!ready) {
     ready = (async () => {
       const db = await dbm.open();
+      // Reference lists (drug register, conditions, allergens) load into empty tables only, so a running
+      // site gets them on its next start without a reset and without touching anyone's data.
+      const loaded = await loadReference(db);
+      if (loaded.length) console.log(`Reference data loaded: ${loaded.join(', ')}.`);
       if (await dbm.isEmpty(db)) { await seed(db); console.log('First run: loaded demo data.'); }
       return createApp(db);
     })();

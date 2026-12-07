@@ -100,3 +100,11 @@ ul.plain li:last-child { border-bottom: 0; }
   .shell { display: block; }
 }
 #main .group-h { top: 3.9rem; }
+.rx-row .rx-drug { display: flex; flex-direction: column; gap: .2rem; }
+.rx-row .rx-drug label { font-weight: 600; font-size: .85rem; }
+
+/* Round three §5: the order catalogue above the order lines */
+.ord-cat-g { margin: .4rem 0 .6rem; }
+.ord-cat-g h4 { margin: 0 0 .3rem; font-weight: 600; }
+.ord-cat .tpl-pick .btn svg { width: 1em; height: 1em; margin-inline-end: .3em; vertical-align: -.12em; }
+.ord-cat-q { max-width: 28rem; }

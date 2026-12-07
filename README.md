@@ -27,6 +27,8 @@ Every account uses the password **`Maak#2026`**. The sign-in pages also list the
 | Nadia Kamel | `nadia@nile-clinic.example` | Front desk | Nile Family Clinic |
 | Dr. Mona Fathy | `dr.mona@nile-clinic.example` | Doctor | Nile Family Clinic |
 | Dr. Karim Adel | `dr.karim@nile-clinic.example` | Doctor | Nile Family Clinic |
+| Hany Morsy | `hany@nile-clinic.example` | Front desk (second) | Nile Family Clinic |
+| Dr. Sherine Mahfouz, Dr. Tamer Ragheb, Dr. Rasha El-Naggar | `dr.sherine@`, `dr.tamer@`, `dr.rasha@` … `nile-clinic.example` | Doctors: paediatrics, dermatology, obstetrics and gynaecology | Nile Family Clinic |
 | Samar Fouad | `samar@shams-cardio.example` | Front desk | Shams Cardiology Centre |
 | Dr. Hesham Nassar | `dr.hesham@shams-cardio.example` | Doctor | Shams Cardiology Centre |
 | Sara Adel | `reception@rawda-hospital.example` | Front desk | Rawda Specialised Hospital |
@@ -165,6 +167,75 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
   - Four doctors (internal medicine and cardiology) and a front desk.
   - Two past visits on Ahmed's record. Ahmed and Rawda see them in full, and Shams (which has a code) sees their summaries.
   - No departments, wards or admissions: a hospital is a facility like any clinic.
+
+## Round three
+
+All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` still 4.
+- Nothing already entered is erased or rewritten.
+- The reference lists, the order catalogue and the new specialty templates are loaded **when the server starts, into empty tables only**. The live database gets them without a reset.
+
+- **Clinics on a map (patient app).**
+  - `clinic.lat` and `clinic.lng` are seeded for the three demo facilities: Maadi, Heliopolis and Manial.
+  - Clinic cards (on *Clinics*, the home clinic, visits and grants) show:
+    - the name in both scripts and the specialty;
+    - `area · address`;
+    - the phone number as a `tel:` link;
+    - **Directions** and **Call**.
+  - Directions is a keyless Google Maps URL (`/maps/dir/?api=1&destination=…`), opened with `rel="noopener noreferrer"` in a new tab.
+  - **No Google iframe.** An optional **Show map** button loads an OpenStreetMap embed (`referrerpolicy="no-referrer"`) only after the patient taps it.
+  - Checked in a browser: opening any screen sends nothing to a third party. The first outside request is the one the patient chose.
+- **Identity on its own screen.**
+  - The patient's name in the header is a real `<button>` (*"Ahmed Samir MK-000001 — open profile"*). It opens `#/profile`, which holds the identity card and the clinical profile.
+  - `#/record` now starts at the filter chips. There are still four bottom tabs.
+- **Picked, not typed: allergies, conditions, medicines.**
+  - The drug list is the Egyptian Drug Authority register: 25,070 rows, CC0, from [free757/egyptian-drug-database](https://github.com/free757/egyptian-drug-database). It is vendored in `seed/egyptian-drugs.csv`, and `seed/egyptian-drugs.SOURCE.txt` records the commit. Its Arabic column is a transliteration, shown only as a search alias.
+  - There are 224 hand-picked conditions with ICD-10 codes and Arabic labels, and 65 allergens, drug classes first. They are in `reference-clinical.js`.
+  - Every picker ends with **"Not in the list — add as text"**.
+  - Old typed text is **not** parsed into codes. It is shown as *"recorded before structured entry"*.
+  - Who sees what follows the existing rules:
+    - The desk reads and adds allergies.
+    - Only doctors and the patient read conditions and medicines.
+    - The rules are enforced by RLS, through the same rule functions the profile already used.
+- **The allergy check (US-3.5)** is a **class and ingredient match against the national drug register, not a licensed interaction database**. The screens say so.
+  - Ingredients are split on `+` with parenthesised synonyms kept. So Augmentin (amoxicillin + clavulanic acid) matches a penicillin allergy by class.
+  - The doctor can override with a reason, and the reason is stored on the prescription line.
+  - Demo: prescribe Augmentin to **Fatma Hassan** (penicillins, moderate) or to **Hanan Fekry** (penicillins, severe: anaphylaxis).
+- **Specialty decides what is offered, never what is allowed (§5).**
+  - `order_catalogue` has 51 real items in English and Arabic. `catalogue_specialty` links each to the specialties that order it.
+  - The order section of the consultation shows three groups: **Common in *(my specialty)***, **General**, then **Search all tests** over the whole catalogue. A test that is not listed can still be typed.
+  - Each doctor's consultation loads their own specialty's template. New templates were added for internal medicine, paediatrics, dermatology, and obstetrics and gynaecology.
+  - Demo: sign in as `dr.tamer@nile-clinic.example` (dermatology) and open a consultation. The order section offers skin biopsy and patch test. As `dr.hesham@shams-cardio.example`, the same screen offers echo and Holter.
+- **A clinic that looks like a Tuesday (§4).**
+  - The background data is generated by `seed-demo.js` from name lists, with a fixed random seed. It is inserted in batches.
+  - Nile now has about 70 patients, five doctors and two front desks.
+  - There are eight weeks of visits on quarter-hour times, with doctors' sessions, gaps, and a quiet Friday.
+  - The awkward cases are all present:
+    - a patient with four conditions and six medicines;
+    - a severe penicillin allergy;
+    - a 6-year-old with the paediatrician;
+    - an 80-year-old with two years of visits;
+    - two *Mohamed Ali*s with different dates of birth;
+    - a mother and son sharing a phone;
+    - another adult without a national ID;
+    - a patient who revoked Shams;
+    - someone with the dermatologist right now;
+    - two walk-ins today;
+    - two did-not-attends this week.
+  - Orders cover every state, and unpaid fees are spread across the weeks.
+  - Follow-ups are due today, overdue (open and no answer) and done.
+  - Access requests: 2 pending, 1 approved two days ago, 1 revoked.
+  - The six patients with logins keep their stories.
+- **Size.** After the seed, the database is about **22 MB**. `drug_ref` is about 10 MB of that, and the images under 0.3 MB. That is far below the 1 GB free Render instance.
+
+**Where the brief's premise did not hold, and what was done instead**
+- **Matching the class text alone misses penicillins.** The register files benzathine penicillin under plain "ANTIBIOTIC", and another penicillin under the misspelling "PENCILLIN". The check therefore also matches ingredient stems (`-cillin`).
+- **A prefix search on `search_key` alone cannot find Augmentin by typing "amox".** An `ingredient_key` column was added to `drug_ref` to make that work.
+- **One rule function per rule.** Allergies follow one rule and conditions and medicines another. Each rule is a single function, used both by the older profile functions and by the new tables' policies, so the two can never disagree.
+- **Coordinates exist only for clinics that exist.**
+  - The seed has three facilities (Maadi, Heliopolis, Manial). Inventing clinics in Nasr City, Zamalek, Dokki, New Cairo and 6th of October only to give them coordinates would add empty facilities.
+  - Patients have no address column, so the list of districts has nowhere to go. No column was added for it.
+- **The catalogue records an item's default body site** (`default_site`, e.g. "Chest" for a chest X-ray) as well as `needs_site`. Ordering then needs one tap, not a typed body part.
+- **`order_type` has five kinds**: lab, imaging, ECG, echo, operation. So a patch test or a skin biopsy is filed as *lab*, and an endoscopy as *operation/procedure*.
 
 ## Route names in the brief
 
@@ -340,6 +411,14 @@ Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
 - **Codes.** After 5 wrong codes the clinic is locked out (HTTP 429). An expired code is refused.
 - **Appointments.** Cancelling needs a reason and records who cancelled. A freed slot can be booked again; a cancelled appointment cannot be rescheduled. A walk-in joins the queue. The overdue follow-up is listed; outcome and rebooking work. Another clinic cannot touch the appointment.
 - **Explorer.** It is examiner-only and read-only, and never shows password hashes or tokens. "Run as" applies RLS.
+- **Round three.**
+  - The desk reads coded allergies but no condition or medication rows, through the API and by direct SQL.
+  - A clinic without a grant reads none of the three tables.
+  - Augmentin is caught by class for a moderate and a severe penicillin allergy; Panadol is not flagged.
+  - Prescribing with an override succeeds, and the reason is stored.
+  - Specialty catalogue and templates: dermatology versus cardiology versus GP, search across the whole catalogue, and no catalogue for the desk.
+  - The demo cases from §4 are present.
+  - Browser: the record starts at the chips; the header name is a labelled button that opens the profile; the dermatologist's catalogue and template show, and an echo can still be ordered. axe passes on each screen.
 - **Version 4.**
   - A clinic the patient shared with sees the orders, results and images, but never the clinical note.
   - After a revoke, that clinic cannot fetch the image bytes, nor the allergies and medicines.

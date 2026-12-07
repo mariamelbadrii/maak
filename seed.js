@@ -7,8 +7,9 @@
 // regimens and are the ONLY doses in the system — the app never suggests a dose; doctors type them.
 //
 // Accounts (password for all: Maak#2026)
-//   Nile Family Clinic       nadia@nile-clinic.example (front desk)
-//                            dr.mona@nile-clinic.example, dr.karim@nile-clinic.example (doctors)
+//   Nile Family Clinic       nadia@nile-clinic.example, hany@nile-clinic.example (front desk)
+//                            dr.mona@nile-clinic.example, dr.karim@nile-clinic.example, dr.sherine@ (paediatrics),
+//                            dr.tamer@ (dermatology), dr.rasha@ (obstetrics) — all @nile-clinic.example
 //   Shams Cardiology Centre  samar@shams-cardio.example (front desk)
 //                            dr.hesham@shams-cardio.example (doctor)
 //   Patients                 e.g. fatma.hassan@patient.example, ahmed.samir@patient.example
@@ -19,6 +20,8 @@ const fs = require('fs');
 const path = require('path');
 const { hashPassword } = require('./auth');
 const { SPECIALTIES, ORDER_TYPES, TEMPLATES } = require('./seed-reference');
+const { loadReference, loadCatalogue } = require('./reference-clinical');
+const { growDemo } = require('./seed-demo');
 
 // Synthetic images drawn by scripts/make-demo-media.js and committed (Render's disk is wiped on each deploy).
 const media = (f) => fs.readFileSync(path.join(__dirname, 'seed', 'media', f));
@@ -40,12 +43,18 @@ const DOCTORS = [
   [5, 3, 'Dr. Nermeen Fouad', 'د. نرمين فؤاد', 'Internal Medicine', 'DEMO-SYN-27315'],
   [6, 3, 'Dr. Yasser Hamdy', 'د. ياسر حمدي', 'Cardiology', 'DEMO-SYN-19442'],
   [7, 3, 'Dr. Heba Lotfy', 'د. هبة لطفي', 'Cardiology', 'DEMO-SYN-30158'],
+  // Round three §4: Nile grows to five doctors.
+  [8, 1, 'Dr. Sherine Mahfouz', 'د. شيرين محفوظ', 'Paediatrics', 'DEMO-SYN-33914'],
+  [9, 1, 'Dr. Tamer Ragheb', 'د. تامر راغب', 'Dermatology', 'DEMO-SYN-29077'],
+  [10, 1, 'Dr. Rasha El-Naggar', 'د. رشا النجار', 'Obstetrics and gynaecology', 'DEMO-SYN-24561'],
 ];
 // id, name, Arabic name, phone, email, date of birth, sex, home clinic
 // Street addresses are invented; the areas are real Cairo districts.
 // Working day; the day strip greys the hours outside it.
 const HOURS = { 1: ['09:00', '21:00'], 2: ['12:00', '22:00'], 3: ['08:00', '22:00'] };
 const ADDRESSES = { 1: '21 Road 233, Degla', 2: '7 El-Merghany Street', 3: '9 El-Manial Street' };
+// Real coordinates for each district (the street is invented; the pin is in the right neighbourhood).
+const COORDS = { 1: [29.958410, 31.272870], 2: [30.087050, 31.330120], 3: [30.022540, 31.229030] };
 // Fictional 14-digit national numbers (century, birth date, governorate 01 = Cairo, serial, check digit).
 // Youssef has none: a patient without a national ID must still be registered and found.
 const NATIONAL_IDS = { 1: '26803140101235', 2: '27909020102484', 4: '29012080103361', 5: '25501300101972', 6: '28604170102519' };
@@ -105,6 +114,10 @@ const STAFF = [
   ['nadia@nile-clinic.example', 'assistant', 'Nadia Kamel', 1, null],
   ['dr.mona@nile-clinic.example', 'doctor', 'Dr. Mona Fathy', 1, 1],
   ['dr.karim@nile-clinic.example', 'doctor', 'Dr. Karim Adel', 1, 2],
+  ['hany@nile-clinic.example', 'assistant', 'Hany Morsy', 1, null],
+  ['dr.sherine@nile-clinic.example', 'doctor', 'Dr. Sherine Mahfouz', 1, 8],
+  ['dr.tamer@nile-clinic.example', 'doctor', 'Dr. Tamer Ragheb', 1, 9],
+  ['dr.rasha@nile-clinic.example', 'doctor', 'Dr. Rasha El-Naggar', 1, 10],
   ['samar@shams-cardio.example', 'assistant', 'Samar Fouad', 2, null],
   ['dr.hesham@shams-cardio.example', 'doctor', 'Dr. Hesham Nassar', 2, 3],
   ['reception@rawda-hospital.example', 'assistant', 'Sara Adel', 3, null],
@@ -119,8 +132,10 @@ const STAFF = [
 // Allergy status: 'recorded' names them; 'none' = asked, none known; 'unknown' = not asked yet (Youssef).
 const ALLERGY_STATUS = { 1: 'none', 2: 'recorded', 3: 'unknown', 4: 'recorded', 5: 'none', 6: 'none' };
 const PROFILES = {
-  1: [null, 'Essential hypertension', 'Amlodipine 5 mg once daily; Bisoprolol 2.5 mg once daily', 'Smoker. Brother had a myocardial infarction last year.'],
-  2: ['Sulfonamides — rash', 'Type 2 diabetes mellitus', 'Metformin 500 mg twice daily with meals', 'Two uncomplicated pregnancies.'],
+  // Ahmed's and Fatma's conditions and medicines are structured entries (seed-demo.js). Fatma's sulfa
+  // allergy stays as typed text, so the demo shows how an entry from before the lists is displayed.
+  1: [null, null, null, 'Smoker. Brother had a myocardial infarction last year.'],
+  2: ['Sulfonamides — rash', null, null, 'Two uncomplicated pregnancies.'],
   3: [null, null, null, 'No significant past history.'],
   4: ['Latex — contact dermatitis', null, null, null],
   5: [null, 'Stable angina (under investigation); raised cholesterol', 'Atorvastatin 20 mg once daily at night', 'Retired. Ex-smoker.'],
@@ -215,9 +230,10 @@ async function seed(db) {
   const at = (n, hhmm) => `${d(n)} ${hhmm}`;
   const hash = hashPassword(PASSWORD);
   const now = stamp();
+  await loadReference(db);
 
   await db.tx(async (t) => {
-    await t.run(`TRUNCATE audit_event, password_reset, notification, grant_scope, appointment_change, doctor_block, receipt,
+    await t.run(`TRUNCATE catalogue_specialty, order_catalogue, audit_event, password_reset, notification, grant_scope, appointment_change, doctor_block, receipt,
                  visit_charge, referral, visit_vitals, template_field, consult_template, order_attachment, order_result, clinic_order,
                  order_type, specialty, clinic_application, access_log, access_grant, access_request, code_attempt, access_code, follow_up, prescription,
                  visit_private_note, visit_clinical, visit, appointment, user_session, user_account, patient_profile,
@@ -241,12 +257,13 @@ async function seed(db) {
       }
     }
 
+    await loadCatalogue(t); // round three §5: needs the specialties and order types just inserted
     for (const [id, name, ar, area, phone, type, licence, sp, f1, f2] of CLINICS) {
       await t.run(`INSERT INTO clinic (clinic_id, name, name_ar, area, phone, facility_type, moh_licence_no, joined_at, specialty_id, fee_first, fee_follow_up)
                    VALUES (@id, @name, @ar, @area, @phone, @type, @licence, now() - interval '200 days', @sp, @f1, @f2)`,
       { id, name, ar, area, phone, type, licence, sp: spec[sp], f1, f2 });
-      await t.run('UPDATE clinic SET address = @a, opens_at = @o, closes_at = @cl WHERE clinic_id = @id',
-        { id, a: ADDRESSES[id] || null, o: (HOURS[id] || [])[0] || null, cl: (HOURS[id] || [])[1] || null });
+      await t.run('UPDATE clinic SET address = @a, opens_at = @o, closes_at = @cl, lat = @lat, lng = @lng WHERE clinic_id = @id',
+        { id, a: ADDRESSES[id] || null, o: (HOURS[id] || [])[0] || null, cl: (HOURS[id] || [])[1] || null, lat: (COORDS[id] || [])[0] ?? null, lng: (COORDS[id] || [])[1] ?? null });
     }
     // The old free-text specialty is kept (nothing that reads it breaks) and backfilled into the controlled list.
     const fromText = (txt) => { const l = String(txt || '').toLowerCase(); if (!l) return null; const hit = SPECIALTIES.find(([, label]) => label.toLowerCase().includes(l) || l.includes(label.toLowerCase().split(' /')[0])); return hit ? spec[hit[0]] : null; };
@@ -281,29 +298,11 @@ async function seed(db) {
       [5, 3, 2, at(0, '17:00'), 20, 'Angina follow-up', 'booked', false],
       [1, 3, 2, at(0, '17:30'), 15, 'Bisoprolol review', 'booked', false],
     ];
-    // The last fortnight's finished visits, so the dashboard, week chart and reports show a working clinic:
-    // 3-6 a day at Nile, fewer on Friday (the weekend), one or two a day at Shams. Background patients only.
-    const PER_DAY = [0, 5, 3, 6, 4, 5, 3, 4, 6, 3, 5, 4, 6, 3, 5];
-    const history = [];
-    const turn = { 1: 0, 2: 0 };
-    const pool = { 1: OTHERS.filter((o) => o[6] === 1).map((o) => o[0]), 2: OTHERS.filter((o) => o[6] === 2).map((o) => o[0]) };
-    for (let ago = 14; ago >= 0; ago--) {
-      const friday = new Date(`${d(-ago)}T12:00:00Z`).getUTCDay() === 5;
-      const plan = ago === 0
-        ? [[1, 1, '09:00']]  // today: one more finished visit besides Salma's, so today's takings are not zero
-        : [...Array(friday ? 1 : PER_DAY[ago]).keys()].map((i) => [1, i % 2 ? 2 : 1, `${String(10 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`])
-          .concat(friday ? [] : [...Array(ago % 3 ? 1 : 2).keys()].map((i) => [2, 3, `${String(17 + i)}:00`]));
-      for (const [clinic, doctor, hhmm] of plan) {
-        const patient = pool[clinic][turn[clinic]++ % pool[clinic].length];
-        history.push({ patient, clinic, doctor, date: d(-ago), hhmm });
-        appts.push([patient, doctor, clinic, at(-ago, hhmm), 15, 'Consultation', 'completed', false, at(-ago, hhmm)]);
-      }
-    }
     for (const [patient, doctor, clinic, starts, dur, reason, status, walk, cin, cr, cb, ca] of appts) {
       await t.run(`INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, status, is_walk_in,
                                             checked_in_at, completed_at, cancel_reason, cancelled_by, cancelled_at, created_by)
                    VALUES (@patient, @doctor, @clinic, @starts, @dur, @reason, @status, @walk, @cin, @done, @cr, @cb, @ca, 'Seed data')`,
-      { patient, doctor, clinic, starts, dur, reason, status, walk, cin: cin || null, done: status === 'completed' ? `${starts.slice(0, 10)} 09:41` : null,
+      { patient, doctor, clinic, starts, dur, reason, status, walk, cin: cin || null, done: status === 'completed' ? `${starts.slice(0, 10)} ${starts.slice(11, 13)}:4${starts.slice(14, 15) === '0' ? 1 : 6}` : null,
         cr: cr || null, cb: cb || null, ca: ca || null });
     }
 
@@ -326,27 +325,8 @@ async function seed(db) {
       }
     }
 
-    const seenAt = new Set();
-    let vid = 20; // 1-11 are the story visits above
-    for (const h of history) {
-      const list = ROUTINE[h.clinic];
-      const [complaint, exam, dx, plan, summary, rx] = list[(vid + h.patient) % list.length];
-      h.id = vid++;
-      h.kind = seenAt.has(`${h.patient}:${h.clinic}`) ? 'follow_up' : 'first';
-      seenAt.add(`${h.patient}:${h.clinic}`);
-      const c = `${h.date} ${h.hhmm}`;
-      await t.run(`INSERT INTO visit (visit_id, patient_id, clinic_id, doctor_id, visit_date, status, shareable_summary, created_at, updated_at, finalised_at)
-                   VALUES (@id, @p, @c, @doc, @date, 'final', @sum, @at, @at, @at)`, { id: h.id, p: h.patient, c: h.clinic, doc: h.doctor, date: h.date, sum: summary, at: c });
-      await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @c, @e, @dx, @p)`,
-        { id: h.id, c: complaint, e: exam, dx, p: plan });
-      if (rx) {
-        await t.run(`INSERT INTO prescription (visit_id, drug, dose, route, frequency, duration, instructions)
-                     VALUES (@v, @drug, @dose, @route, @frequency, @duration, @instructions)`,
-        { v: h.id, drug: rx[0], dose: rx[1], route: rx[2], frequency: rx[3], duration: rx[4], instructions: rx[5] });
-      }
-    }
     // Salma's visit this morning (her appointment is already completed).
-    history.push({ id: vid, patient: 6, clinic: 1, doctor: 2, date: today, hhmm: '09:30', kind: 'follow_up' });
+    const vid = 12; // the generated visits (seed-demo.js) start at 20
     await t.run(`INSERT INTO visit (visit_id, patient_id, clinic_id, doctor_id, visit_date, status, shareable_summary, created_at, updated_at, finalised_at)
                  VALUES (@id, 6, 1, 2, @date, 'final', @sum, @at, @at, @at)`, { id: vid, date: today, sum: 'Dyspepsia settled off ibuprofen. Omeprazole stopped.', at: at(0, '09:40') });
     await t.run(`INSERT INTO visit_clinical (visit_id, complaint, examination, diagnosis, treatment_plan) VALUES (@id, @c, @e, @dx, @p)`,
@@ -378,6 +358,12 @@ async function seed(db) {
     await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, at, action) VALUES
                  (1, 2, @s, now() - interval '12 days 29 minutes', 'requested_access'),
                  (1, 2, @h, now() - interval '9 days 2 hours', 'opened_record')`, { s: samar, h: hesham });
+
+    // Eight weeks of a working clinic, generated (round three §4).
+    const nextAppointmentId = (await t.get('SELECT COALESCE(MAX(appointment_id), 0) + 1 AS n FROM appointment')).n;
+    const grown = await growDemo(t, { d, today, spec, hash, nowHHMM: stamp().slice(11, 16), OTHERS, nextAppointmentId, media,
+      fees: Object.fromEntries(CLINICS.map((c) => [c[0], [c[8], c[9]]])) });
+    const history = grown.visits;
 
     // Two clinics waiting to join: one pending review, one already turned down.
     await t.run(`INSERT INTO clinic_application (ref, facility_name, facility_name_ar, facility_type, city, address, phone,
@@ -461,12 +447,8 @@ async function seed(db) {
                    VALUES (@v, @c, @p, @date, @kind, @amt, @paid, CASE WHEN @paid THEN (@date || ' 13:00')::timestamp END)`,
       { v: v.id, c: v.clinic, p: v.patient, date: v.date, kind: followUp ? 'follow_up' : 'first', amt: followUp ? fees[9] : fees[8], paid });
     }
-    for (const h of history) {
-      const fees = CLINICS.find((c) => c[0] === h.clinic);
-      await t.run(`INSERT INTO visit_charge (visit_id, clinic_id, patient_id, visit_date, kind, amount, paid, paid_at)
-                   VALUES (@v, @c, @p, @date, @kind, @amt, true, (@date || ' ' || @hhmm)::timestamp + interval '20 minutes')`,
-      { v: h.id, c: h.clinic, p: h.patient, date: h.date, hhmm: h.hhmm, kind: h.kind, amt: h.kind === 'follow_up' ? fees[9] : fees[8] });
-    }
+    await t.run(`INSERT INTO visit_charge (visit_id, clinic_id, patient_id, visit_date, kind, amount, paid, paid_at)
+                 VALUES (12, 1, 6, @date, 'follow_up', 150, true, (@date || ' 09:52')::timestamp)`, { date: today });
     const nadia = await uid('nadia@nile-clinic.example');
     await t.run(`INSERT INTO receipt (visit_id, clinic_id, patient_id, number, amount, issued_at, issued_by)
                  VALUES (3, 1, 1, @n, 150, (@date || ' 13:05')::timestamp, @by)`, { n: `R1-${today.slice(0, 4)}-0001`, date: d(-20), by: nadia });
@@ -498,7 +480,7 @@ async function seed(db) {
     }
 
     // Explicit ids were inserted above: move each identity past them.
-    for (const [table, col] of [['clinic', 'clinic_id'], ['doctor', 'doctor_id'], ['patient', 'patient_id'], ['visit', 'visit_id']]) {
+    for (const [table, col] of [['clinic', 'clinic_id'], ['doctor', 'doctor_id'], ['patient', 'patient_id'], ['visit', 'visit_id'], ['appointment', 'appointment_id']]) {
       await t.run(`SELECT setval(pg_get_serial_sequence('${table}', '${col}'), (SELECT MAX(${col}) FROM ${table}))`);
     }
     // The audit trail starts empty: loading demo data is not an edit anyone made.

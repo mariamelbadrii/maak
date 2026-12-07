@@ -35,6 +35,26 @@ module.exports = function register(ctx) {
     return tpl;
   });
 
+  // ================================================================ the order catalogue (round three §5)
+  // Specialty decides what is put in front of a doctor, never what they may order: the search below covers
+  // the whole catalogue for everyone, and a test not in it can still be typed.
+  const CAT_COLS = 'c.catalogue_id, c.type_code, c.name, c.name_ar, c.needs_site, c.default_site, c.is_general';
+  route('get', '/api/ref/orders/suggested', ['doctor'], 'The order catalogue as a doctor first sees it: "mine" (common in my specialty) and "general" (every clinic orders these).', async (req, t) => {
+    const sp = await t.get(`SELECT s.specialty_id, s.code, s.label, s.label_ar FROM doctor d JOIN specialty s ON s.specialty_id = d.specialty_id WHERE d.doctor_id = @d`, { d: req.user.doctor_id });
+    const mine = sp ? await t.all(`SELECT ${CAT_COLS} FROM order_catalogue c JOIN catalogue_specialty cs ON cs.catalogue_id = c.catalogue_id
+                                   WHERE cs.specialty_id = @s AND NOT c.is_general ORDER BY c.catalogue_id`, { s: sp.specialty_id }) : [];
+    const general = await t.all(`SELECT ${CAT_COLS} FROM order_catalogue c WHERE c.is_general ORDER BY c.catalogue_id`);
+    return { specialty: sp || null, mine, general };
+  });
+  route('get', '/api/ref/orders', ['doctor'], 'Search the whole order catalogue by ?q= (English or Arabic, any word).', async (req, t) => {
+    const q = str(req.query.q, 60).toLowerCase();
+    if (!q) return [];
+    return t.all(`SELECT ${CAT_COLS}, (SELECT string_agg(s.label, ', ' ORDER BY s.label) FROM catalogue_specialty cs JOIN specialty s ON s.specialty_id = cs.specialty_id
+                                      WHERE cs.catalogue_id = c.catalogue_id) AS specialties
+                  FROM order_catalogue c WHERE c.search_key LIKE @q OR c.name_ar LIKE @qa ORDER BY (c.search_key LIKE @p) DESC, c.name LIMIT 20`,
+    { q: `%${q}%`, qa: `%${str(req.query.q, 60)}%`, p: `${q}%` });
+  });
+
   // ================================================================ orders and results (doctors)
   async function orderOr404(t, oid) {
     const o = await t.get('SELECT o.*, v.clinic_id, v.patient_id, v.status AS visit_status FROM clinic_order o JOIN visit v ON v.visit_id = o.visit_id WHERE o.order_id = @o', { o: id(oid) });
@@ -163,9 +183,9 @@ module.exports = function register(ctx) {
       return { groups };
     });
 
-  route('get', '/api/clinic/patients/:id/drug-check', ['doctor'], 'Before prescribing ?drug=: matches against the allergies and medicines prescribed in the last 90 days that I may see. A text match, not an interaction database.', async (req, t) => {
+  route('get', '/api/clinic/patients/:id/drug-check', ['doctor'], 'Before prescribing ?drug= (&drug_id= when picked from the register): coded allergies matched by drug class and ingredient against the Egyptian drug register, older typed allergies, current medicines and medicines prescribed in the last 90 days that I may see. Not a licensed interaction database.', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
-    return ctx.drugWarnings(t, p.patient_id, [{ drug: str(req.query.drug, 120) }], id(req.query.visit) || null);
+    return ctx.drugWarnings(t, p.patient_id, [{ drug: str(req.query.drug, 120), drug_id: id(req.query.drug_id) || null }], id(req.query.visit) || null);
   });
 
   // ================================================================ fees and receipts (never shared with another clinic)
@@ -442,7 +462,7 @@ module.exports = function register(ctx) {
   route('get', '/api/clinics', ['patient'], 'Clinics on Ma’ak, filtered by ?specialty= (a specialty id), with their doctors’ specialties.', async (req, t) => {
     const sid = id(req.query.specialty);
     const clinics = await t.all(`
-      SELECT c.clinic_id, c.name, c.name_ar, c.area, c.address, c.phone, c.facility_type, s.label AS specialty, s.label_ar AS specialty_ar
+      SELECT c.clinic_id, c.name, c.name_ar, c.area, c.address, c.phone, c.lat, c.lng, c.facility_type, s.label AS specialty, s.label_ar AS specialty_ar
       FROM clinic c LEFT JOIN specialty s ON s.specialty_id = c.specialty_id
       WHERE @s = 0 OR c.specialty_id = @s OR EXISTS (SELECT 1 FROM doctor d WHERE d.clinic_id = c.clinic_id AND d.specialty_id = @s)
       ORDER BY c.name`, { s: sid });

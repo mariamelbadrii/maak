@@ -4,9 +4,11 @@
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, fmtDate, fmtLong, fmtTime,
   fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts, changePasswordDialog,
-  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money, typeKey, typeChip, typeMark, typeIcon, place, age, LOCALE, allergyText } from '/shared.js';
+  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money, typeKey, typeChip, typeMark, typeIcon, place, age, LOCALE, allergyText,
+  allergyLine, codedName, placeActions, placeLinks, wireMaps } from '/shared.js';
 
-const TABS = ['home', 'record', 'share', 'clinics', 'notifications'];
+// 'profile' is reached from the name in the header, not from a fifth tab (round three §2).
+const TABS = ['home', 'record', 'share', 'clinics', 'notifications', 'profile'];
 
 useSession('patient');
 let TAB = 'home';
@@ -57,7 +59,7 @@ function shell(me) {
   $('#root').innerHTML = html`<a class="skip" href="#view">${t('skip')}</a>
     <header class="app-head">
       <span class="brand"><span class="mark" aria-hidden="true">معك</span><span class="sr-only">Ma'ak</span></span>
-      <div class="who"><b><bdi>${pick(me.patient.name, me.patient.name_ar)}</bdi></b><div class="small muted ltr">${me.patient.mrn}</div></div>
+      <button type="button" class="who who-btn" id="who-btn" aria-label="${t('p.profile.open', { name: `${pick(me.patient.name, me.patient.name_ar)} ${me.patient.mrn}` })}"><b><bdi>${pick(me.patient.name, me.patient.name_ar)}</bdi></b><span class="small muted ltr">${me.patient.mrn}</span></button>
       ${bellButton(me.unread)}
       <details class="account" id="pmenu">
         <summary class="btn ghost" aria-label="${t('acct.menu')}"><span class="initials-sm" aria-hidden="true">${initials(pick(me.patient.name, me.patient.name_ar))}</span>${icon.down || ''}</summary>
@@ -76,6 +78,7 @@ function shell(me) {
       <a href="#/clinics" data-tab="clinics">${icon.search}<span>${t('p.tab.clinics')}</span></a>
     </nav>`.s;
   $('.skip').onclick = (e) => { e.preventDefault(); view().focus(); };
+  $('#who-btn').onclick = () => { if (location.hash === '#/profile') show('profile'); else location.hash = '#/profile'; };
   // The section headings on the record stick just under the header, whatever its height.
   const head = $('.app-head');
   const setHead = () => document.documentElement.style.setProperty('--head-h', `${head.offsetHeight}px`);
@@ -100,12 +103,14 @@ async function show(tab, focus = true) {
   TAB = tab;
   clearInterval(timer); clearInterval(show.cd);
   $$('.tabs a').forEach((a) => (a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  const who = $('#who-btn'); if (who) { if (tab === 'profile') who.setAttribute('aria-current', 'page'); else who.removeAttribute('aria-current'); }
   try {
     if (tab === 'home') await viewHome();
     if (tab === 'record') await viewRecord();
     if (tab === 'share') await viewShare();
     if (tab === 'clinics') await viewClinics();
     if (tab === 'notifications') await viewNotifications();
+    if (tab === 'profile') await viewProfile();
   } catch (e) { view().innerHTML = msg('error', e.message).s; }
   if (focus) { const h1 = $('#view h1') || view(); h1.setAttribute('tabindex', '-1'); h1.focus(); }
 }
@@ -187,8 +192,6 @@ const REC_TYPES = [['visits', 'visit'], ['rx', 'rx'], ['lab', 'lab'], ['imaging'
 async function viewRecord() {
   document.title = `${t('p.tab.record')} — Ma'ak`;
   const r = await api('GET', '/api/me/record');
-  const prof = r.profile || {};
-  const p = r.patient; const home = p.home_clinic || {};
   const receipts = await api('GET', '/api/me/receipts').catch(() => []);
   const F = new URLSearchParams(location.hash.split('?')[1] || '').get('f') || '';
   const where = (v) => `${pick(v.clinic_name, v.clinic_name_ar)}${place(v) ? ` · ${place(v)}` : ''}`;
@@ -216,6 +219,7 @@ async function viewRecord() {
   const visitCard = (v) => html`<article class="card visit" aria-labelledby="pv${v.visit_id}">
     <h3 id="pv${v.visit_id}">${fmtLong(v.visit_date)}</h3>
     <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${where(v)}</p>
+    ${placeLinks(v, pick(v.clinic_name, v.clinic_name_ar))}
     ${v.diagnosis ? html`<p style="margin-top:.5rem"><b>${t('c.diagnosis')}:</b> ${v.diagnosis}</p>` : ''}
     ${v.shareable_summary ? html`<p style="margin-top:.4rem">${v.shareable_summary}</p>` : ''}
     ${vitalsP(v.vitals)}
@@ -233,29 +237,8 @@ async function viewRecord() {
       ${x.instructions ? html`<div class="small muted">${x.instructions}</div>` : ''}</li>`)}</ul>
     <button type="button" class="btn small" data-print="${v.visit_id}" style="margin-top:.6rem">${icon.print}${t('rx.print')}</button></article>`;
   view().innerHTML = html`
-    <div class="page-head"><div><h1>${t('p.tab.record')}</h1><p class="sub">${t('p.record.lead')}</p></div>
-      <a class="btn" href="/patient/record.html?lang=${lang}" target="_blank" rel="noopener">${icon.download}${t('p.download')}</a></div>
-    <section class="card who-card" aria-labelledby="me-h">
-      <div class="who-top"><span class="initials-lg" aria-hidden="true">${(pick(p.name, p.name_ar) || '?').trim()[0]}</span>
-        <div><h2 id="me-h">${p.name}${p.name_ar ? html` <span lang="ar" dir="rtl">· ${p.name_ar}</span>` : ''}</h2>
-          <p class="small muted">${[p.date_of_birth ? t('age.years', { n: age(p.date_of_birth) }) : '', p.sex ? t(`sex.${p.sex}`) : ''].filter(Boolean).join(' · ')}</p></div></div>
-      <dl class="kv who-kv">
-        <dt>${t('p.mrn')}</dt><dd class="ltr">${p.mrn}</dd>
-        <dt>${t('nid')}</dt><dd>${p.national_id ? html`<span class="ltr">${p.national_id}</span>` : html`<span class="muted">${t('none.recorded')}</span>`}</dd>
-        <dt>${t('dob')}</dt><dd>${p.date_of_birth ? fmtDate(p.date_of_birth) : t('none.recorded')}</dd>
-        <dt>${t('phone')}</dt><dd class="ltr">${p.phone}</dd>
-        <dt>${t('home.clinic')}</dt><dd>${pick(home.name, home.name_ar)}${place(home) ? html`<div class="small muted">${place(home)}</div>` : ''}</dd>
-      </dl>
-    </section>
-    <section class="card" aria-labelledby="pp-h">
-      <h2 id="pp-h">${t('profile.h')}</h2>
-      <dl class="kv">
-        <dt>${t('profile.allergies')}</dt><dd>${allergyText(prof)}</dd>
-        <dt>${t('profile.chronic')}</dt><dd>${prof.chronic_conditions || t('none.recorded')}</dd>
-        <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
-      </dl>
-    </section>
-    <nav class="chips rec-filter" aria-label="${t('filter.h')}" style="margin-top:var(--sp-5)">
+    <h1 class="sr-only">${t('p.tab.record')}</h1>
+    <nav class="chips rec-filter" aria-label="${t('filter.h')}">
       <a href="#/record" ${!F ? raw('aria-current="true"') : ''}>${icon.file}${t('filter.everything')}</a>
       ${REC_TYPES.map(([k, code]) => html`<a class="t-${typeKey(code)}" href="#/record?f=${k}" ${F === k ? raw('aria-current="true"') : ''}>${typeIcon(code)}${t(`p.g.${k}`)} <span class="count">${count(k)}</span></a>`)}
     </nav>
@@ -269,10 +252,54 @@ async function viewRecord() {
     ${!groups.length ? html`<p class="card muted">${t('p.visits.none')}</p>` : ''}
     ${receipts.length && !F ? html`<section aria-labelledby="rc-h"><div class="group-h t-money">${typeMark('money')}<h2 id="rc-h">${t('p.receipts')}</h2><span class="count">${t('count.n', { n: receipts.length })}</span></div>
       <ul class="cards">${receipts.map((x) => html`<li class="card row"><div style="flex:1"><b>${money(x.amount)}</b> — ${pick(x.clinic_name, x.clinic_name_ar)}<div class="small muted"><span class="ltr">${x.number}</span> · ${fmtStamp(x.issued_local)}</div></div>
-        <a class="btn small" href="/clinic/receipt.html?id=${x.receipt_id}&app=patient&lang=${lang}" target="_blank" rel="noopener">${icon.print}${t('print')}<span class="sr-only"> ${x.number}</span></a></li>`)}</ul></section>` : ''}`.s;
+        <a class="btn small" href="/clinic/receipt.html?id=${x.receipt_id}&app=patient&lang=${lang}" target="_blank" rel="noopener">${icon.print}${t('print')}<span class="sr-only"> ${x.number}</span></a></li>`)}</ul></section>` : ''}
+    <p class="rec-foot"><a class="btn" href="/patient/record.html?lang=${lang}" target="_blank" rel="noopener">${icon.download}${t('p.download')}</a></p>`.s;
   wireMedia(view(), { onRemoved: () => viewRecord() });
   wireAttach(view(), () => viewRecord());
   $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=patient&lang=${lang}`, '_blank'); });
+}
+
+// ================================================================ PROFILE (round three §2): who I am, and my clinical profile
+// Read-only for the patient: clinicians record the profile. The coded lists come first; what was typed
+// before them is shown under each, labelled, so nothing is hidden and nothing is re-interpreted.
+async function viewProfile() {
+  document.title = `${t('p.profile.h')} — Ma'ak`;
+  const r = await api('GET', '/api/me/record');
+  const p = r.patient; const home = p.home_clinic || {};
+  const prof = r.profile || {};
+  const c = prof.coded || { allergies: [], conditions: [], medications: [] };
+  const legacy = (text) => (text ? html`<p class="small legacy"><span class="muted">${t('coded.legacy')}:</span> ${text}</p>` : '');
+  const list = (items, fn) => (items.length ? html`<ul class="coded-list">${items.map((x) => html`<li class="${x.active === false ? 'past' : ''}"><span class="ci-main">${fn(x)}${x.active === false ? html` <span class="tag neutral">${t('coded.past')}</span>` : ''}</span></li>`)}</ul>` : '');
+  view().innerHTML = html`
+    <div class="page-head"><div><h1>${t('p.profile.h')}</h1><p class="sub">${t('p.profile.lead')}</p></div></div>
+    <section class="card who-card" aria-labelledby="me-h">
+      <div class="who-top"><span class="initials-lg" aria-hidden="true">${(pick(p.name, p.name_ar) || '?').trim()[0]}</span>
+        <div><h2 id="me-h">${p.name}${p.name_ar ? html` · <span lang="ar" dir="rtl">${p.name_ar}</span>` : ''}</h2>
+          <p class="small muted">${[p.date_of_birth ? t('age.years', { n: age(p.date_of_birth) }) : '', p.sex ? t(`sex.${p.sex}`) : ''].filter(Boolean).join(' · ')}</p></div></div>
+      <dl class="kv who-kv">
+        <dt>${t('p.mrn')}</dt><dd class="ltr">${p.mrn}</dd>
+        <dt>${t('nid')}</dt><dd>${p.national_id ? html`<span class="ltr">${p.national_id}</span>` : html`<span class="muted">${t('none.recorded')}</span>`}</dd>
+        <dt>${t('dob')}</dt><dd>${p.date_of_birth ? fmtDate(p.date_of_birth) : t('none.recorded')}</dd>
+        <dt>${t('phone')}</dt><dd class="ltr">${p.phone}</dd>
+        <dt>${t('home.clinic')}</dt><dd>${pick(home.name, home.name_ar)}${place(home) ? html`<div class="small muted">${place(home)}</div>` : ''}
+          ${placeActions(home, pick(home.name, home.name_ar), 'pf-home')}</dd>
+      </dl>
+    </section>
+    <section class="card" aria-labelledby="pp-h">
+      <h2 id="pp-h">${t('profile.h')}</h2>
+      <div class="coded-block"><h3>${t('profile.allergies')}</h3>
+        ${c.allergies.length ? html`<ul class="coded-list">${c.allergies.map((a) => html`<li><span class="ci-main">${allergyLine(a)}</span></li>`)}</ul>` : html`<p class="small">${prof.allergies ? '' : allergyText(prof)}</p>`}
+        ${legacy(prof.allergies)}</div>
+      <div class="coded-block"><h3>${t('profile.chronic')}</h3>
+        ${list(c.conditions || [], (x) => html`${codedName(x)}${x.since ? html` <span class="small muted">${t('coded.since.v', { v: x.since })}</span>` : ''}`)}
+        ${!(c.conditions || []).length && !prof.chronic_conditions ? html`<p class="small muted">${t('none.recorded')}</p>` : ''}${legacy(prof.chronic_conditions)}</div>
+      <div class="coded-block"><h3>${t('profile.meds')}</h3>
+        ${list(c.medications || [], (x) => html`${x.trade_name ? String(x.trade_name).replace(/\s+\d.*$/, '') : codedName(x)}${x.dose || x.frequency ? html` <span class="small">${[x.dose, x.frequency].filter(Boolean).join(', ')}</span>` : ''}`)}
+        ${!(c.medications || []).length && !prof.current_medications ? html`<p class="small muted">${t('none.recorded')}</p>` : ''}${legacy(prof.current_medications)}</div>
+      ${prof.medical_history ? html`<div class="coded-block"><h3>${t('profile.history')}</h3><p class="small">${prof.medical_history}</p></div>` : ''}
+      <p class="small muted" style="margin-top:.8rem">${t('p.profile.who')}</p>
+    </section>`.s;
+  wireMaps(view());
 }
 
 // ================================================================ SHARE: code, requests, clinics with access, log
@@ -288,7 +315,7 @@ async function viewShare() {
       <h2 id="rq-h" class="section-title">${icon.bell} ${t('p.req.h')}</h2>
       ${a.requests.map((q) => html`<article class="card request" aria-labelledby="rq${q.request_id}">
         <h3 id="rq${q.request_id}">${pick(q.clinic_name, q.clinic_name_ar)}</h3>
-        <p class="small muted">${place(q) ? `${place(q)} · ` : ''}${t('p.req.asked', { who: q.requested_by || '', when: fmtStamp(q.requested_at) })}</p>
+        <p class="small muted">${place(q) ? `${place(q)} · ` : ''}${t('p.req.asked', { who: q.requested_by || '', when: fmtStamp(q.requested_at) })}</p>${placeLinks(q, pick(q.clinic_name, q.clinic_name_ar))}
         <p style="margin:.6rem 0">${t('p.req.explain')}</p>
         <div class="row"><button type="button" class="btn primary big" data-approve="${q.request_id}">${icon.check}${t('p.approve')}</button>
           <button type="button" class="btn big" data-reject="${q.request_id}">${icon.x}${t('p.reject')}</button></div>
@@ -308,13 +335,13 @@ async function viewShare() {
       <h2 id="cl-h" class="section-title">${icon.shield} ${t('p.clinics.h')}</h2>
       ${a.home && !a.home.revoked_at && !a.clinics.some((c) => c.clinic_id === a.home.clinic_id) ? html`<article class="card home-clinic">
         <div class="row"><div style="flex:1"><b>${pick(a.home.clinic_name, a.home.clinic_name_ar)}</b> ${tag('active', t('p.home.tag'))}
-          <div class="small muted">${place(a.home) || ''}</div>
+          <div class="small muted">${place(a.home) || ''}</div>${placeLinks(a.home, pick(a.home.clinic_name, a.home.clinic_name_ar))}
           <p class="small" style="margin-top:.3rem">${t('p.home.sees')}</p></div>
         <button type="button" class="btn danger" data-revoke="${a.home.clinic_id}" data-home="1" data-name="${pick(a.home.clinic_name, a.home.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(a.home.clinic_name, a.home.clinic_name_ar)}</span></button></div>
       </article>` : ''}
       ${a.home && a.home.revoked_at ? html`<p class="card small muted">${icon.lock} ${t('p.home.revoked', { clinic: pick(a.home.clinic_name, a.home.clinic_name_ar), date: fmtStamp(a.home.revoked_at) })}</p>` : ''}
       ${a.clinics.length ? a.clinics.map((c) => html`<article class="card">
-        <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${place(c) ? `${place(c)} · ` : ''}${t('p.since', { date: fmtStamp(c.granted_at) })}</div>
+        <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${place(c) ? `${place(c)} · ` : ''}${t('p.since', { date: fmtStamp(c.granted_at) })}</div>${placeLinks(c, pick(c.clinic_name, c.clinic_name_ar))}
           <div class="small">${c.scope && c.scope.length ? t('p.scope.part', { list: c.scope.map((x) => t(`scope.${x}`)).join('، ') }) : t('p.scope.all')}</div></div>
         <button type="button" class="btn danger" data-revoke="${c.clinic_id}" data-name="${pick(c.clinic_name, c.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></button></div>
         <details style="margin-top:.6rem"><summary class="btn small">${t('p.scope.h')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></summary>
@@ -415,12 +442,16 @@ async function viewClinics() {
     <div class="field" style="margin:1rem 0"><label for="spec">${t('set.spec')}</label>
       <select id="spec"><option value="">${t('p.clinics.all')}</option>${ME.lists.specialties.map((x) => html`<option value="${x.specialty_id}" ${String(x.specialty_id) === String(sel) ? raw('selected') : ''}>${pick(x.label, x.label_ar)}</option>`)}</select></div>
     <p class="sr-only" role="status">${t('p.clinics.count', { n: list.length })}</p>
-    ${list.length ? html`<ul class="cards">${list.map((c) => html`<li class="card">
-      <h2 style="font-size:1.1rem">${pick(c.name, c.name_ar)}</h2>
-      <p class="small muted">${[c.specialty ? pick(c.specialty, c.specialty_ar) : '', place(c)].filter(Boolean).join(' · ')}</p>
+    ${list.length ? html`<ul class="cards">${list.map((c) => html`<li class="card clinic-card">
+      <h2 style="font-size:1.1rem">${c.name}${c.name_ar ? html` · <span lang="ar" dir="rtl" class="name-ar">${c.name_ar}</span>` : ''}</h2>
+      ${c.specialty ? html`<p class="small"><b>${pick(c.specialty, c.specialty_ar)}</b>${c.facility_type ? html` · ${t(`ft.${c.facility_type}`)}` : ''}</p>` : ''}
+      ${place(c) ? html`<p class="small muted">${place(c)}</p>` : ''}
       ${c.phone ? html`<p class="small"><a class="ltr" href="tel:${c.phone.replace(/\s/g, '')}">${c.phone}</a></p>` : ''}
       ${c.doctors.length ? html`<ul class="small" style="margin:.4rem 0 0;padding-inline-start:1.1rem">${c.doctors.map((d) => html`<li>${pick(d.name, d.name_ar)}${d.specialty ? ` — ${pick(d.specialty, d.specialty_ar)}` : ''}</li>`)}</ul>` : ''}
-    </li>`)}</ul>` : html`<p class="card muted">${t('p.clinics.nomatch')}</p>`}`.s;
+      ${placeActions(c, pick(c.name, c.name_ar), `cl-${c.clinic_id}`)}
+    </li>`)}</ul>
+    <p class="small muted">${t('map.privacy')}</p>` : html`<p class="card muted">${t('p.clinics.nomatch')}</p>`}`.s;
+  wireMaps(view());
   $('#spec').onchange = (e) => { viewClinics.spec = e.target.value; viewClinics().then(() => $('#spec').focus()); };
 }
 

@@ -38,6 +38,8 @@ function watch(page, who) {
 (async () => {
   await fetch(B + '/db/api/reset', { method: 'POST', headers: { authorization: 'Basic ' + Buffer.from('examiner@maak.example:' + PW).toString('base64') } });
   const browser = await chromium.launch();
+  // Clinic time is Cairo (time.js); a browser on UTC would disagree about "today" around midnight.
+  const newContext = browser.newContext.bind(browser); browser.newContext = (o = {}) => newContext({ timezoneId: 'Africa/Cairo', ...o });
   const desk = { viewport: { width: 1366, height: 900 } };
 
   // ---------------------------------------------------------------- Dr Hesham (Shams) sees Ahmed's orders, results and images from both clinics
@@ -75,12 +77,22 @@ function watch(page, who) {
   await ap.screenshot({ path: S + '05-p-record.png', fullPage: true });
   await axe(ap, 'patient record with orders');
   await iconCheck(ap, 'patient record');
+  // Round three §2: the record starts at the record; identity is one tap away behind a real button.
+  check(await ap.evaluate(() => { const v = document.querySelector('#view'); const first = [...v.children].find((e) => !e.classList.contains('sr-only')); return !!first && first.classList.contains('rec-filter'); }), 'record does not start with the filter chips');
+  check(await ap.$eval('#who-btn', (b) => b.tagName === 'BUTTON' && /open profile/.test(b.getAttribute('aria-label'))), 'header name is not a labelled button');
+  await ap.focus('#who-btn'); await ap.keyboard.press('Enter'); await ap.waitForFunction(() => location.hash === '#/profile');
+  await ap.waitForTimeout(600);
+  check((await ap.textContent('#view')).includes('MK-000001'), 'profile screen shows the record number');
+  check((await ap.textContent('#view')).includes('Essential hypertension'), 'profile screen shows the coded condition');
+  await axe(ap, 'patient profile');
   await ap.click('[data-tab=clinics]'); await ap.waitForSelector('#spec');
   await ap.selectOption('#spec', { label: 'Cardiology' }); await ap.waitForTimeout(500);
   check((await ap.textContent('#view')).includes('Shams'), 'clinics by specialty: Shams missing under cardiology');
   await axe(ap, 'patient find a clinic');
   await ap.click('[data-tab=share]'); await ap.waitForSelector('[data-revoke]:not([data-home])');
   await ap.click('.scope-f >> xpath=..//summary'); await ap.waitForTimeout(200);
+  // axe measures a sticky header's targets at their in-page position, so judge this screen scrolled to the top.
+  await ap.evaluate(() => window.scrollTo(0, 0));
   await ap.screenshot({ path: S + '06-p-share-scope.png', fullPage: true });
   await axe(ap, 'patient share with scope');
   await ap.click('[data-revoke]:not([data-home])'); await ap.waitForSelector('#dlg-ok'); await ap.click('#dlg-ok'); await ap.waitForTimeout(800);
@@ -139,6 +151,18 @@ function watch(page, who) {
   const mp = await mc.newPage(); watch(mp, 'mona');
   await signIn(mp, 'doctor', 'dr.mona@nile-clinic.example');
   await mp.goto(B + '/clinic/#/consult/3'); await mp.waitForSelector('#cf');
+  // Round three §5: a family doctor sees the general tests and the search; the dermatologist (below) sees theirs first.
+  await mp.waitForSelector('#oc-q');
+  check((await mp.$$eval('.ord-cat-g h4', (h) => h.map((x) => x.textContent))).join() === 'General', 'GP order catalogue groups');
+  const tc = await browser.newContext(desk); const tp = await tc.newPage(); watch(tp, 'tamer');
+  await signIn(tp, 'doctor', 'dr.tamer@nile-clinic.example');
+  await tp.goto(B + '/clinic/#/consult/28'); await tp.waitForSelector('#oc-q');
+  check((await tp.textContent('#ord-cat')).includes('Common in Dermatology') && (await tp.textContent('#ord-cat')).includes('Patch test'), 'dermatologist catalogue');
+  check((await tp.textContent('details.card summary')).includes('Dermatology consultation'), 'dermatologist template');
+  await tp.click('.ord-cat-g button'); await tp.fill('#oc-q', 'echo'); await tp.waitForTimeout(700); await tp.keyboard.press('ArrowDown'); await tp.keyboard.press('Enter');
+  check((await tp.$$eval('.order-row [name=name]', (x) => x.map((i) => i.value))).includes('Echocardiogram'), 'a dermatologist can still order an echo');
+  await axe(tp, 'dermatologist consultation with order catalogue');
+  await tc.close();
   await mp.click('[data-tpl=complaint]'); await mp.fill('#vt-sys', '130'); await mp.fill('#vt-dia', '85');
   await mp.click('#ord-add'); await mp.fill('.order-row [name=name]', 'Fasting blood sugar');
   await mp.fill('#c-dx', 'Upper respiratory tract infection'); await mp.fill('#c-sum', 'Viral URTI. Fluids and rest.');

@@ -376,3 +376,34 @@ h1[tabindex="-1"]:focus, #main:focus, #view:focus { outline: none; }
 .seg .btn { border-radius: 0; }
 .seg .btn:first-child { border-start-start-radius: var(--radius-sm); border-end-start-radius: var(--radius-sm); }
 .seg .btn:last-child { border-start-end-radius: var(--radius-sm); border-end-end-radius: var(--radius-sm); }
+
+/* ---- round three §3: pick-lists and the coded clinical profile */
+.picker-field { position: relative; }
+.picker-list { position: absolute; inset-inline: 0; top: 100%; z-index: 30; margin: 2px 0 0; padding: .25rem; list-style: none;
+  background: var(--card); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: 0 6px 18px rgba(23, 44, 41, .14);
+  max-height: 18rem; overflow-y: auto; }
+.picker-list [role=option] { padding: .45rem .6rem; border-radius: var(--radius-sm); cursor: pointer; display: flex; flex-direction: column; gap: .1rem; }
+.picker-list [role=option][aria-selected=true], .picker-list [role=option]:hover { background: var(--sage); outline: 2px solid var(--primary); outline-offset: -2px; }
+.picker-list .pk-free { border-top: 1px solid var(--line); margin-top: .2rem; color: var(--primary-ink); font-weight: 600; }
+.pk-sub { display: block; font-size: var(--text-xs); color: var(--muted); font-weight: 400; }
+.chosen:empty { display: none; }
+.chosen { display: flex; gap: .4rem; align-items: center; color: var(--ok); margin: 0; }
+.chosen svg { width: 1.1rem; height: 1.1rem; }
+.coded-block { border-top: 1px solid var(--line); padding-top: .6rem; margin-top: .6rem; }
+.coded-block:first-child { border-top: 0; margin-top: .3rem; padding-top: 0; }
+.coded-h { justify-content: space-between; align-items: center; gap: .5rem; }
+.coded-h h3 { font-size: var(--text-sm); margin: 0; }
+.coded-list { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .3rem; }
+.coded-list li { display: flex; gap: .4rem; align-items: flex-start; justify-content: space-between; font-size: var(--text-sm); }
+.coded-list li.past .ci-main { color: var(--muted); }
+.ci-act { display: flex; gap: .1rem; flex: none; }
+.ci-act .btn.small { min-height: 2rem; padding: .2rem .45rem; }
+.code-tag { font-size: var(--text-xs); color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 .25rem; }
+.allergy-item.severe { font-weight: 700; color: var(--danger); }
+.allergy-item .sev { font-weight: 400; }
+.legacy { margin-top: .35rem; }
+.rx-row { position: relative; }
+.rx-drug { position: relative; }
+.rx-warn { grid-column: 1 / -1; }
+.rx-warn:empty { display: none; }
+.rx-warn .msg { margin: 0; }
