@@ -529,3 +529,23 @@ test('fees, receipts, drug warnings, notifications, staff, blocks and the audit 
   assert.equal((await call('GET', '/api/admin/audit', { token: mona })).status, 403);
   await assert.rejects(db.as(await uidOf(MONA), (t) => t.all('SELECT * FROM audit_event')));
 });
+
+test('national ID: optional, 14 digits when given, a search key, and never a way round the access rules', async () => {
+  const nadia = await login('nadia@nile-clinic.example');
+  const samar = await login('samar@shams-cardio.example');
+  const bad = await call('POST', '/api/clinic/patients', { token: nadia, body: { name: 'Id Check', phone: '0100 000 7777', national_id: '123' } });
+  assert.equal(bad.status, 400);
+  const none = await call('POST', '/api/clinic/patients', { token: nadia, body: { name: 'No Id Patient', phone: '0100 000 7778' } });
+  assert.equal(none.status, 201);
+  assert.equal(none.body.patient.national_id, null);
+  // Arabic-Indic digits and spaces are accepted and stored as plain digits.
+  const ok = await call('POST', '/api/clinic/patients', { token: nadia, body: { name: 'Id Check', phone: '0100 000 7779', national_id: '٢٩٩ ٠١٠١ ٠١٠٣٣ ٢١' } });
+  assert.equal(ok.status, 201);
+  assert.equal(ok.body.patient.national_id, '29901010103321');
+  const found = await call('GET', '/api/clinic/patients?q=29901010103321', { token: nadia });
+  assert.deepEqual(found.body.map((p) => p.patient_id), [ok.body.patient.patient_id]);
+  // Another clinic, with no grant, finds nothing by the same number.
+  const other = await call('GET', '/api/clinic/patients?q=29901010103321', { token: samar });
+  assert.equal(other.status, 200);
+  assert.equal(other.body.length, 0);
+});

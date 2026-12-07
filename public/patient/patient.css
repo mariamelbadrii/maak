@@ -31,3 +31,46 @@ h2 svg, h4 svg { width: 1.15rem; height: 1.15rem; color: var(--primary); }
 @media (min-width: 700px) { #root { border-inline: 1px solid var(--line); } }
 .app-head .who { flex: 1 1 9rem; }
 .app-head .bell { padding-inline: .5rem; }
+
+/* ---------- home: actions + calendar (§11.1) ---------- */
+.actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); margin-bottom: var(--sp-5); }
+.action { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-4); min-height: 4.5rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); color: var(--ink); text-decoration: none; }
+.action:hover { border-color: var(--primary); }
+.action b { display: block; }
+.action .small { color: var(--muted); display: block; }
+.action .tmark { width: 2.5rem; height: 2.5rem; }
+@media (max-width: 60em) { .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 20em) { .actions { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 30em) { .action { flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3); } }
+.home-grid { display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); gap: var(--sp-5); align-items: start; }
+@media (max-width: 48em) { .home-grid { grid-template-columns: minmax(0, 1fr); } }
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.cal-head h2 { font-size: var(--text-lg); text-align: center; flex: 1; }
+.cal-names, .cal-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.cal-names { margin-top: var(--sp-3); }
+.cal-names span { text-align: center; font-size: var(--text-xs); color: var(--muted); padding: var(--sp-1) 0; }
+.cal-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 2.75rem; border: 1px solid transparent; border-radius: var(--radius); background: none; font: inherit; color: var(--ink); cursor: pointer; font-variant-numeric: tabular-nums; }
+.cal-cell:hover { background: var(--sage); }
+.cal-cell.today { border-color: var(--primary); font-weight: 700; }
+.cal-cell[aria-pressed="true"] { background: var(--primary); color: #fff; }
+.cal-cell.empty { cursor: default; }
+.cal-dots { display: flex; gap: 3px; min-height: 6px; }
+.dot-appt, .dot-fu { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+.dot-fu { background: #b86e00; border-radius: 1px; }
+.cal-cell[aria-pressed="true"] .dot-appt, .cal-cell[aria-pressed="true"] .dot-fu { background: #fff; }
+.cal-key { display: flex; gap: var(--sp-4); margin-top: var(--sp-3); }
+.cal-key i { margin-inline-end: var(--sp-1); vertical-align: 1px; }
+.day-list { margin-top: var(--sp-2); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 0 var(--sp-4); }
+.day-list .small { display: block; }
+
+/* ---------- record: who I am, type filter (§11.1) ---------- */
+.who-top { display: flex; align-items: center; gap: var(--sp-3); }
+.who-top h2 { font-size: var(--text-lg); }
+.initials-lg { display: inline-grid; place-items: center; width: 3rem; height: 3rem; flex: none; border-radius: 50%; background: var(--sage); color: var(--primary-ink); font-weight: 700; font-size: var(--text-lg); }
+.who-kv { margin-top: var(--sp-4); }
+.rec-filter a { display: inline-flex; gap: var(--sp-1); align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: .3rem .75rem; min-height: 2.4rem; background: var(--card); color: var(--ink); text-decoration: none; }
+.rec-filter a svg { width: 1.05rem; height: 1.05rem; color: var(--tc, var(--primary)); }
+.rec-filter a[aria-current] { background: var(--ts, var(--sage)); border-color: var(--tc, var(--primary)); font-weight: 700; }
+.rec-filter .count { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+a.tchip { text-decoration: none; }
+#view .group-h { top: var(--head-h, 4rem); }

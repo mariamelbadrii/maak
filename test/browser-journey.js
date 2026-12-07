@@ -78,7 +78,7 @@ async function axe(page, name) {
   await pp.goto(B + '/patient/'); await pp.waitForSelector('#sf');
   await axe(pp, 'sign in as (phone)');
   await pp.check('input[value=patient]'); await pp.fill('#email', EM); await pp.fill('#password', pw); await pp.click('#go');
-  await pp.waitForSelector('#rem-h');
+  await pp.waitForSelector('#cal-h');
   await pp.screenshot({ path: S + '6-p-home.png', fullPage: true });
   await axe(pp, 'patient home');
   await pp.click('[data-tab=record]'); await pp.waitForSelector('.visit');

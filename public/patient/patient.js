@@ -4,7 +4,7 @@
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, fmtDate, fmtLong, fmtTime,
   fmtStamp, relDay, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, formatCode, icon, demoAccounts, changePasswordDialog,
-  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money } from '/shared.js';
+  bellButton, mediaThumbs, wireMedia, attachButton, wireAttach, money, typeKey, typeChip, typeMark, typeIcon, place, age, LOCALE } from '/shared.js';
 
 const TABS = ['home', 'record', 'share', 'clinics', 'notifications'];
 
@@ -18,7 +18,7 @@ const view = () => $('#view');
 if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
 
 window.addEventListener('maak:signedout', () => { session.set(null); showLogin(); });
-window.addEventListener('hashchange', () => { const h = location.hash.slice(2); if (TABS.includes(h) && session.get()) show(h); });
+window.addEventListener('hashchange', () => { const h = location.hash.slice(2).split('?')[0]; if (TABS.includes(h) && session.get()) show(h); });
 boot();
 
 async function boot() {
@@ -65,13 +65,17 @@ function shell(me) {
       <a href="#/clinics" data-tab="clinics">${icon.search}<span>${t('p.tab.clinics')}</span></a>
     </nav>`.s;
   $('.skip').onclick = (e) => { e.preventDefault(); view().focus(); };
+  // The section headings on the record stick just under the header, whatever its height.
+  const head = $('.app-head');
+  const setHead = () => document.documentElement.style.setProperty('--head-h', `${head.offsetHeight}px`);
+  setHead(); window.onresize = setHead;
   $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); shell(ME); };
   $('#chpw').onclick = changePasswordDialog;
   $('#out').onclick = async () => {
     try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
     session.set(null); location.hash = ''; showLogin();
   };
-  const h = location.hash.slice(2);
+  const h = location.hash.slice(2).split('?')[0];
   show(TABS.includes(h) ? h : 'home', false);
 }
 
@@ -89,49 +93,144 @@ async function show(tab, focus = true) {
   if (focus) { const h1 = $('#view h1') || view(); h1.setAttribute('tabindex', '-1'); h1.focus(); }
 }
 
-// ================================================================ HOME: appointments + written reminders
+// ================================================================ HOME: actions, a month calendar, the selected day
+// Actions first (on a phone they are what the patient came for), then a calendar marking appointments
+// and follow-ups due; tapping a day filters the list under it.
 async function viewHome() {
   document.title = `${t('p.tab.home')} — Ma'ak`;
-  const r = await api('GET', '/api/me/record');
-  const acc = await api('GET', '/api/me/access');
+  const [r, acc] = await Promise.all([api('GET', '/api/me/record'), api('GET', '/api/me/access')]);
+  const home = r.patient.home_clinic || {};
+  const events = [
+    ...r.appointments.map((a) => ({ day: a.starts_at.slice(0, 10), kind: 'appt', a })),
+    ...r.reminders.map((f) => ({ day: f.due_date, kind: 'fu', f })),
+  ];
+  if (!viewHome.month) viewHome.month = r.today.slice(0, 7);
+  const sel = viewHome.day || '';
+  const shown = sel ? events.filter((e) => e.day === sel) : events;
+  const tel = (p) => (p || '').replace(/\s/g, '');
   view().innerHTML = html`
     <div class="page-head"><div><h1>${t('p.hello', { name: pick(r.patient.name, r.patient.name_ar).split(' ')[0] })}</h1><p class="sub">${t('sub.p.home')}</p></div></div>
-    ${acc.requests.length ? html`<div class="msg warn" role="status" style="margin-top:1rem">${icon.bell}<div>${t('p.req.waiting', { n: acc.requests.length })}<br><a href="#/share">${t('p.req.review')}</a></div></div>` : ''}
-
-    <section aria-labelledby="rem-h">
-      <h2 id="rem-h" class="section-title">${icon.bell} ${t('p.reminders')}</h2>
-      ${r.reminders.length ? r.reminders.map((f) => html`<article class="card reminder">
-        <p class="big-line">${f.due_date < r.today ? tag('overdue', t('fu.overdue'), icon.alert) : tag('due', relDay(f.due_date, r.today), icon.clock)}</p>
-        <p><b>${t('p.fu.text', { date: fmtLong(f.due_date), doctor: pick(f.doctor_name, f.doctor_name_ar), clinic: pick(f.clinic_name, f.clinic_name_ar) })}</b></p>
-        ${f.reason ? html`<p class="muted">${t('reason')}: ${f.reason}</p>` : ''}
-        <p class="small" style="margin-top:.4rem">${t('p.fu.call')} <a class="ltr" href="tel:${(f.clinic_phone || '').replace(/\s/g, '')}">${f.clinic_phone}</a></p>
-      </article>`) : html`<p class="card muted">${t('p.reminders.none')}</p>`}
-    </section>
-
-    <section aria-labelledby="up-h">
-      <h2 id="up-h" class="section-title">${icon.calendar} ${t('p.upcoming')}</h2>
-      ${r.appointments.length ? html`<ul class="cards">${r.appointments.map((a) => html`<li class="card">
-        <p><b>${fmtLong(a.starts_at)}</b> · <span class="num">${fmtTime(a.starts_at)}</span></p>
-        <p>${pick(a.doctor_name, a.doctor_name_ar)} — ${pick(a.clinic_name, a.clinic_name_ar)}</p>
-        <p class="small muted">${relDay(a.starts_at.slice(0, 10), r.today)}${a.status === 'checked_in' ? ` · ${t('appt.checked_in')}` : ''}${a.reason ? ` · ${a.reason}` : ''}</p>
-      </li>`)}</ul>` : html`<p class="card muted">${t('p.upcoming.none')}</p>`}
-    </section>`.s;
+    ${acc.requests.length ? html`<div class="msg warn" role="status" style="margin-bottom:1rem">${icon.bell}<div>${t('p.req.waiting', { n: acc.requests.length })}<br><a href="#/share">${t('p.req.review')}</a></div></div>` : ''}
+    <nav class="actions" aria-label="${t('p.actions')}">
+      <a class="action" href="#/share">${typeMark('visit', icon.share)}<span><b>${t('p.act.share')}</b><span class="small">${t('p.act.share.s')}</span></span></a>
+      <a class="action" href="#/record?f=rx">${typeMark('rx')}<span><b>${t('p.act.rx')}</b><span class="small">${t('p.act.rx.s')}</span></span></a>
+      <a class="action" href="tel:${tel(home.phone)}">${typeMark('lab', icon.phone)}<span><b>${t('p.act.book')}</b><span class="small">${t('p.act.book.s', { clinic: pick(home.name, home.name_ar) })}</span></span></a>
+      <a class="action" href="#/clinics">${typeMark('img', icon.search)}<span><b>${t('p.act.clinics')}</b><span class="small">${t('p.act.clinics.s')}</span></span></a>
+    </nav>
+    <div class="home-grid">
+      <section class="card" aria-labelledby="cal-h">${calendar(viewHome.month, events, sel, r.today)}</section>
+      <section aria-labelledby="day-h">
+        <div class="section-head"><h2 id="day-h">${sel ? fmtLong(sel) : t('p.coming')}</h2>
+          ${sel ? html`<button type="button" class="btn small" id="day-all">${t('p.showall')}</button>` : ''}</div>
+        ${shown.length ? html`<ul class="plain day-list">${shown.map((e) => (e.kind === 'appt' ? html`<li class="list-row">${typeMark('visit', icon.calendar)}
+          <span class="main"><b>${fmtLong(e.a.starts_at)} · <span class="num">${fmtTime(e.a.starts_at)}</span></b>
+          <span class="small">${pick(e.a.doctor_name, e.a.doctor_name_ar)} — ${pick(e.a.clinic_name, e.a.clinic_name_ar)}${place(e.a) ? ` · ${place(e.a)}` : ''}</span>
+          <span class="small">${relDay(e.day, r.today)}${e.a.status === 'checked_in' ? ` · ${t('appt.checked_in')}` : ''}${e.a.reason ? ` · ${e.a.reason}` : ''}</span></span></li>`
+    : html`<li class="list-row">${typeMark('lab', icon.bell)}
+          <span class="main"><b>${t('p.fu.text', { date: fmtLong(e.f.due_date), doctor: pick(e.f.doctor_name, e.f.doctor_name_ar), clinic: pick(e.f.clinic_name, e.f.clinic_name_ar) })}</b>
+          <span class="small">${e.f.due_date < r.today ? tag('overdue', t('fu.overdue'), icon.alert) : tag('due', relDay(e.f.due_date, r.today), icon.clock)}${e.f.reason ? ` · ${e.f.reason}` : ''}</span></span>
+          <a class="btn small" href="tel:${tel(e.f.clinic_phone)}">${icon.phone}${t('p.call')}<span class="sr-only"> ${pick(e.f.clinic_name, e.f.clinic_name_ar)}</span></a></li>`))}</ul>`
+    : html`<p class="card muted">${sel ? t('p.day.none') : t('p.upcoming.none')}</p>`}
+      </section>
+    </div>`.s;
+  $$('[data-day]').forEach((b) => { b.onclick = () => { viewHome.day = viewHome.day === b.dataset.day ? '' : b.dataset.day; viewHome().then(() => { const x = $(`[data-day="${b.dataset.day}"]`); if (x) x.focus(); }); }; });
+  $$('[data-month]').forEach((b) => { b.onclick = () => { viewHome.month = b.dataset.month; viewHome.day = ''; viewHome().then(() => ($(`[data-month="${b.dataset.month}"]`) || $('#cal-h')).focus()); }; });
+  const all = $('#day-all'); if (all) all.onclick = () => { viewHome.day = ''; viewHome().then(() => $('#day-h').focus()); };
 }
 
-// ================================================================ RECORD: released consultations + prescriptions
+// A month grid. Days with an appointment or a follow-up carry a marker and say so in words.
+function calendar(month, events, sel, today) {
+  const [y, m] = month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1);
+  const days = new Date(y, m, 0).getDate();
+  const lead = (first.getDay() + 1) % 7; // weeks start on Saturday, as on Egyptian calendars
+  const pad = (n) => String(n).padStart(2, '0');
+  const shift = (k) => { const d = new Date(y, m - 1 + k, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+  const names = Array.from({ length: 7 }, (_, i) => new Date(2026, 0, 3 + i).toLocaleDateString(LOCALE(), { weekday: 'short' })); // 3 Jan 2026 is a Saturday
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(html`<span class="cal-cell empty" aria-hidden="true"></span>`);
+  for (let d = 1; d <= days; d++) {
+    const day = `${month}-${pad(d)}`;
+    const ev = events.filter((e) => e.day === day);
+    const na = ev.filter((e) => e.kind === 'appt').length, nf = ev.length - na;
+    const label = [fmtLong(day), na ? t('p.cal.appts', { n: na }) : '', nf ? t('p.cal.fu', { n: nf }) : ''].filter(Boolean).join(' — ');
+    cells.push(html`<button type="button" class="cal-cell ${day === today ? 'today' : ''}" data-day="${day}" aria-pressed="${day === sel}" aria-label="${label}">
+      <span>${d}</span><span class="cal-dots" aria-hidden="true">${na ? html`<i class="dot-appt"></i>` : ''}${nf ? html`<i class="dot-fu"></i>` : ''}</span></button>`);
+  }
+  return html`<div class="cal-head"><button type="button" class="btn small ghost flip" data-month="${shift(-1)}" aria-label="${t('p.cal.prev')}">${icon.left}</button>
+      <h2 id="cal-h" tabindex="-1">${first.toLocaleDateString(LOCALE(), { month: 'long', year: 'numeric' })}</h2>
+      <button type="button" class="btn small ghost flip" data-month="${shift(1)}" aria-label="${t('p.cal.next')}">${icon.right}</button></div>
+    <div class="cal-grid"><div class="cal-names" aria-hidden="true">${names.map((n) => html`<span>${n}</span>`)}</div><div class="cal-days">${cells}</div></div>
+    <p class="cal-key small muted"><span><i class="dot-appt"></i>${t('p.cal.k.appt')}</span><span><i class="dot-fu"></i>${t('p.cal.k.fu')}</span></p>`;
+}
+
+// ================================================================ RECORD: who I am, then my record grouped by type
+// The filter lives in the address (#/record?f=lab), so a reload keeps it and it can be sent to someone.
+const REC_TYPES = [['visits', 'visit'], ['rx', 'rx'], ['lab', 'lab'], ['imaging', 'imaging'], ['heart', 'ecg'], ['operation', 'operation']];
 async function viewRecord() {
   document.title = `${t('p.tab.record')} — Ma'ak`;
   const r = await api('GET', '/api/me/record');
   const prof = r.profile || {};
+  const p = r.patient; const home = p.home_clinic || {};
   const receipts = await api('GET', '/api/me/receipts').catch(() => []);
-  const F = viewRecord.filter || '';
-  const hasOrders = (v) => v.orders && v.orders.length;
-  const shown = r.visits.filter((v) => (F === 'rx' ? v.prescriptions.length : F === 'tests' ? hasOrders(v) : true));
+  const F = new URLSearchParams(location.hash.split('?')[1] || '').get('f') || '';
+  const where = (v) => `${pick(v.clinic_name, v.clinic_name_ar)}${place(v) ? ` · ${place(v)}` : ''}`;
+  const orders = r.visits.flatMap((v) => (v.orders || []).map((o) => ({ ...o, v })));
+  const groupOf = (code) => (code === 'ecg' || code === 'echo' ? 'heart' : code);
+  const items = {
+    visits: r.visits,
+    rx: r.visits.filter((v) => v.prescriptions.length),
+    lab: orders.filter((o) => groupOf(o.type_code) === 'lab'),
+    imaging: orders.filter((o) => groupOf(o.type_code) === 'imaging'),
+    heart: orders.filter((o) => groupOf(o.type_code) === 'heart'),
+    operation: orders.filter((o) => groupOf(o.type_code) === 'operation'),
+  };
+  const count = (k) => (k === 'rx' ? items.rx.reduce((n, v) => n + v.prescriptions.length, 0) : items[k].length);
+  const groups = REC_TYPES.filter(([k]) => (F ? k === F : count(k) > 0));
+  const orderCard = (o) => html`<div class="order t-${typeKey(o.type_code)}">
+    <div class="order-head">${typeChip(o.type_code, pick(o.type_label, o.type_label_ar))}<b>${o.name}${o.body_site ? ` — ${o.body_site}` : ''}</b>
+      ${o.urgent ? tag('overdue', t('ord.urgent'), icon.alert) : ''}
+      ${o.type_code === 'operation' ? '' : o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}</div>
+    <p class="small muted">${fmtDate(o.performed_on || o.ordered_on || o.v.visit_date)} · ${where(o.v)} · ${pick(o.v.doctor_name, o.v.doctor_name_ar)}</p>
+    ${o.has_result ? html`<div class="result ${o.result_abnormal ? 'abnormal' : ''}">${o.result_abnormal ? html`<b>${t('res.abnormal')}.</b> ` : ''}${o.result_value ? html`<b>${o.result_value}</b>` : ''}${o.result_report ? html`<div>${o.result_report}</div>` : ''}</div>` : ''}
+    ${mediaThumbs(o.media, { removable: true })}
+    ${o.type_code !== 'operation' ? html`<div style="margin-top:.4rem">${attachButton(o.order_id, t('p.addresult'))}</div>` : ''}
+  </div>`;
+  const visitCard = (v) => html`<article class="card visit" aria-labelledby="pv${v.visit_id}">
+    <h3 id="pv${v.visit_id}">${fmtLong(v.visit_date)}</h3>
+    <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${where(v)}</p>
+    ${v.diagnosis ? html`<p style="margin-top:.5rem"><b>${t('c.diagnosis')}:</b> ${v.diagnosis}</p>` : ''}
+    ${v.shareable_summary ? html`<p style="margin-top:.4rem">${v.shareable_summary}</p>` : ''}
+    ${vitalsP(v.vitals)}
+    ${v.treatment_plan ? html`<p style="margin-top:.4rem"><b>${t('c.plan')}:</b> ${v.treatment_plan}</p>` : ''}
+    ${(v.prescriptions.length || (v.orders || []).length) ? html`<p class="chips" style="margin-top:.6rem">
+      ${v.prescriptions.length ? html`<a class="tchip t-rx" href="#/record?f=rx">${typeIcon('rx')}${t('p.n.rx', { n: v.prescriptions.length })}</a>` : ''}
+      ${(v.orders || []).map((o) => html`<a class="tchip t-${typeKey(o.type_code)}" href="#/record?f=${groupOf(o.type_code)}">${typeIcon(o.type_code)}${o.name}</a>`)}</p>` : ''}
+    ${(v.referrals || []).map((x) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(x.specialty, x.specialty_ar)} — ${x.reason}</p>`)}
+    ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}</p>` : ''}
+  </article>`;
+  const rxCard = (v) => html`<article class="card visit t-rx order" aria-labelledby="rx${v.visit_id}">
+    <h3 id="rx${v.visit_id}">${fmtLong(v.visit_date)}</h3><p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${where(v)}</p>
+    <ul class="rx-list">${v.prescriptions.map((x) => html`<li><b>${x.drug}</b> ${x.dose ? html`— ${x.dose}` : ''}
+      <div class="small">${[x.route ? t(`route.${x.route}`) : '', x.frequency, x.duration].filter(Boolean).join(' · ')}</div>
+      ${x.instructions ? html`<div class="small muted">${x.instructions}</div>` : ''}</li>`)}</ul>
+    <button type="button" class="btn small" data-print="${v.visit_id}" style="margin-top:.6rem">${icon.print}${t('rx.print')}</button></article>`;
   view().innerHTML = html`
-    <div class="page-head"><div><h1>${t('p.tab.record')}</h1><p class="sub">${t('p.record.lead')}</p></div></div>
-    <p style="margin-top:.8rem"><a class="btn" href="/patient/record.html?lang=${lang}" target="_blank" rel="noopener">${icon.download}${t('p.download')}</a></p>
-    <p class="small muted" style="margin-top:.3rem">${t('p.download.hint')}</p>
-    <section class="card" aria-labelledby="pp-h" style="margin-top:1rem">
+    <div class="page-head"><div><h1>${t('p.tab.record')}</h1><p class="sub">${t('p.record.lead')}</p></div>
+      <a class="btn" href="/patient/record.html?lang=${lang}" target="_blank" rel="noopener">${icon.download}${t('p.download')}</a></div>
+    <section class="card who-card" aria-labelledby="me-h">
+      <div class="who-top"><span class="initials-lg" aria-hidden="true">${(pick(p.name, p.name_ar) || '?').trim()[0]}</span>
+        <div><h2 id="me-h">${p.name}${p.name_ar ? html` <span lang="ar" dir="rtl">· ${p.name_ar}</span>` : ''}</h2>
+          <p class="small muted">${[p.date_of_birth ? t('age.years', { n: age(p.date_of_birth) }) : '', p.sex ? t(`sex.${p.sex}`) : ''].filter(Boolean).join(' · ')}</p></div></div>
+      <dl class="kv who-kv">
+        <dt>${t('p.mrn')}</dt><dd class="ltr">${p.mrn}</dd>
+        <dt>${t('nid')}</dt><dd>${p.national_id ? html`<span class="ltr">${p.national_id}</span>` : html`<span class="muted">${t('none.recorded')}</span>`}</dd>
+        <dt>${t('dob')}</dt><dd>${p.date_of_birth ? fmtDate(p.date_of_birth) : t('none.recorded')}</dd>
+        <dt>${t('phone')}</dt><dd class="ltr">${p.phone}</dd>
+        <dt>${t('home.clinic')}</dt><dd>${pick(home.name, home.name_ar)}${place(home) ? html`<div class="small muted">${place(home)}</div>` : ''}</dd>
+      </dl>
+    </section>
+    <section class="card" aria-labelledby="pp-h">
       <h2 id="pp-h">${t('profile.h')}</h2>
       <dl class="kv">
         <dt>${t('profile.allergies')}</dt><dd>${prof.allergies || t('none.recorded')}</dd>
@@ -139,36 +238,21 @@ async function viewRecord() {
         <dt>${t('profile.meds')}</dt><dd>${prof.current_medications || t('none.recorded')}</dd>
       </dl>
     </section>
-    <h2 class="section-title">${t('p.visits')}</h2>
-    <div class="chips" role="radiogroup" aria-label="${t('filter.h')}">
-      ${[['', t('filter.everything')], ['rx', t('rx.h')], ['tests', t('filter.alltests')]].map(([k, l]) => html`<label><input type="radio" name="pf" value="${k}" ${F === k ? raw('checked') : ''}> ${l}</label>`)}
-    </div>
-    ${shown.length ? shown.map((v) => html`<article class="card visit" aria-labelledby="pv${v.visit_id}">
-      <h3 id="pv${v.visit_id}">${fmtLong(v.visit_date)}</h3>
-      <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${pick(v.clinic_name, v.clinic_name_ar)}</p>
-      ${v.diagnosis ? html`<p style="margin-top:.5rem"><b>${t('c.diagnosis')}:</b> ${v.diagnosis}</p>` : ''}
-      ${v.shareable_summary ? html`<p style="margin-top:.4rem">${v.shareable_summary}</p>` : ''}
-      ${vitalsP(v.vitals)}
-      ${v.treatment_plan ? html`<p style="margin-top:.4rem"><b>${t('c.plan')}:</b> ${v.treatment_plan}</p>` : ''}
-      ${v.prescriptions.length ? html`<h4 class="rx-h">${icon.pill} ${t('rx.h')}</h4><ul class="rx-list">${v.prescriptions.map((x) => html`<li>
-        <b>${x.drug}</b> ${x.dose ? html`— ${x.dose}` : ''}
-        <div class="small">${[x.route ? t(`route.${x.route}`) : '', x.frequency, x.duration].filter(Boolean).join(' · ')}</div>
-        ${x.instructions ? html`<div class="small muted">${x.instructions}</div>` : ''}</li>`)}</ul>
-        <button type="button" class="btn small" data-print="${v.visit_id}" style="margin-top:.6rem">${icon.print}${t('rx.print')}</button>` : ''}
-      ${hasOrders(v) ? html`<h4 class="rx-h">${icon.flask} ${t('ord.h')}</h4>${v.orders.map((o) => html`<div class="order">
-        <div class="order-head"><b>${pick(o.type_label, o.type_label_ar)}: ${o.name}${o.body_site ? ` — ${o.body_site}` : ''}</b>
-          ${o.type_code === 'operation' ? (o.performed_on ? html`<span class="small muted">${fmtDate(o.performed_on)}</span>` : '') : o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}</div>
-        ${o.has_result ? html`<div class="result ${o.result_abnormal ? 'abnormal' : ''}">${o.result_value ? html`<b>${o.result_value}</b>` : ''}${o.result_report ? html`<div>${o.result_report}</div>` : ''}</div>` : ''}
-        ${mediaThumbs(o.media, { removable: true })}
-        ${o.type_code !== 'operation' ? html`<div style="margin-top:.4rem">${attachButton(o.order_id, t('p.addresult'))}</div>` : ''}
-      </div>`)}` : ''}
-      ${(v.referrals || []).map((x) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(x.specialty, x.specialty_ar)} — ${x.reason}</p>`)}
-      ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}</p>` : ''}
-    </article>`) : html`<p class="card muted">${t('p.visits.none')}</p>`}
-    ${receipts.length ? html`<section aria-labelledby="rc-h"><h2 id="rc-h" class="section-title">${icon.money} ${t('p.receipts')}</h2>
+    <nav class="chips rec-filter" aria-label="${t('filter.h')}" style="margin-top:var(--sp-5)">
+      <a href="#/record" ${!F ? raw('aria-current="true"') : ''}>${icon.file}${t('filter.everything')}</a>
+      ${REC_TYPES.map(([k, code]) => html`<a class="t-${typeKey(code)}" href="#/record?f=${k}" ${F === k ? raw('aria-current="true"') : ''}>${typeIcon(code)}${t(`p.g.${k}`)} <span class="count">${count(k)}</span></a>`)}
+    </nav>
+    ${groups.map(([k, code]) => html`<section aria-labelledby="g-${k}">
+      <div class="group-h t-${typeKey(code)}">${typeMark(code)}<h2 id="g-${k}">${t(`p.g.${k}`)}</h2><span class="count">${t('count.n', { n: count(k) })}</span></div>
+      ${!count(k) ? html`<p class="card muted">${t('p.g.none')}</p>`
+    : k === 'visits' ? items.visits.map(visitCard)
+      : k === 'rx' ? items.rx.map(rxCard)
+        : html`<div class="card">${items[k].map(orderCard)}</div>`}
+    </section>`)}
+    ${!groups.length ? html`<p class="card muted">${t('p.visits.none')}</p>` : ''}
+    ${receipts.length && !F ? html`<section aria-labelledby="rc-h"><div class="group-h t-money">${typeMark('money')}<h2 id="rc-h">${t('p.receipts')}</h2><span class="count">${t('count.n', { n: receipts.length })}</span></div>
       <ul class="cards">${receipts.map((x) => html`<li class="card row"><div style="flex:1"><b>${money(x.amount)}</b> — ${pick(x.clinic_name, x.clinic_name_ar)}<div class="small muted"><span class="ltr">${x.number}</span> · ${fmtStamp(x.issued_local)}</div></div>
         <a class="btn small" href="/clinic/receipt.html?id=${x.receipt_id}&app=patient&lang=${lang}" target="_blank" rel="noopener">${icon.print}${t('print')}<span class="sr-only"> ${x.number}</span></a></li>`)}</ul></section>` : ''}`.s;
-  $$('[name=pf]').forEach((x) => { x.onchange = () => { viewRecord.filter = x.value; viewRecord().then(() => { const c = $(`[name=pf][value="${x.value}"]`); if (c) c.focus(); }); }; });
   wireMedia(view(), { onRemoved: () => viewRecord() });
   wireAttach(view(), () => viewRecord());
   $$('[data-print]').forEach((b) => { b.onclick = () => window.open(`/clinic/print.html?visit=${b.dataset.print}&app=patient&lang=${lang}`, '_blank'); });
@@ -187,7 +271,7 @@ async function viewShare() {
       <h2 id="rq-h" class="section-title">${icon.bell} ${t('p.req.h')}</h2>
       ${a.requests.map((q) => html`<article class="card request" aria-labelledby="rq${q.request_id}">
         <h3 id="rq${q.request_id}">${pick(q.clinic_name, q.clinic_name_ar)}</h3>
-        <p class="small muted">${q.area || ''} · ${t('p.req.asked', { who: q.requested_by || '', when: fmtStamp(q.requested_at) })}</p>
+        <p class="small muted">${place(q) ? `${place(q)} · ` : ''}${t('p.req.asked', { who: q.requested_by || '', when: fmtStamp(q.requested_at) })}</p>
         <p style="margin:.6rem 0">${t('p.req.explain')}</p>
         <div class="row"><button type="button" class="btn primary big" data-approve="${q.request_id}">${icon.check}${t('p.approve')}</button>
           <button type="button" class="btn big" data-reject="${q.request_id}">${icon.x}${t('p.reject')}</button></div>
@@ -206,7 +290,7 @@ async function viewShare() {
     <section aria-labelledby="cl-h">
       <h2 id="cl-h" class="section-title">${icon.shield} ${t('p.clinics.h')}</h2>
       ${a.clinics.length ? a.clinics.map((c) => html`<article class="card">
-        <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${t('p.since', { date: fmtStamp(c.granted_at) })}</div>
+        <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${place(c) ? `${place(c)} · ` : ''}${t('p.since', { date: fmtStamp(c.granted_at) })}</div>
           <div class="small">${c.scope && c.scope.length ? t('p.scope.part', { list: c.scope.map((x) => t(`scope.${x}`)).join('، ') }) : t('p.scope.all')}</div></div>
         <button type="button" class="btn danger" data-revoke="${c.clinic_id}" data-name="${pick(c.clinic_name, c.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></button></div>
         <details style="margin-top:.6rem"><summary class="btn small">${t('p.scope.h')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></summary>
@@ -309,7 +393,7 @@ async function viewClinics() {
     <p class="sr-only" role="status">${t('p.clinics.count', { n: list.length })}</p>
     ${list.length ? html`<ul class="cards">${list.map((c) => html`<li class="card">
       <h2 style="font-size:1.1rem">${pick(c.name, c.name_ar)}</h2>
-      <p class="small muted">${c.specialty ? pick(c.specialty, c.specialty_ar) : ''}${c.area ? ` · ${c.area}` : ''}</p>
+      <p class="small muted">${[c.specialty ? pick(c.specialty, c.specialty_ar) : '', place(c)].filter(Boolean).join(' · ')}</p>
       ${c.phone ? html`<p class="small"><a class="ltr" href="tel:${c.phone.replace(/\s/g, '')}">${c.phone}</a></p>` : ''}
       ${c.doctors.length ? html`<ul class="small" style="margin:.4rem 0 0;padding-inline-start:1.1rem">${c.doctors.map((d) => html`<li>${pick(d.name, d.name_ar)}${d.specialty ? ` — ${pick(d.specialty, d.specialty_ar)}` : ''}</li>`)}</ul>` : ''}
     </li>`)}</ul>` : html`<p class="card muted">${t('p.clinics.nomatch')}</p>`}`.s;

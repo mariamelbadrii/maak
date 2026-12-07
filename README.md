@@ -87,6 +87,25 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
 - **Dashboard tiles.** A label with an icon, the number, and one line of context; one column on a phone.
 - Layout uses logical properties only, so Arabic mirrors. Checked at 1280px and 390px in both languages, with axe and the keyboard.
 
+## Gaps closed after using the app (brief §11–§13)
+
+- **Patient home.** Four actions (share my record, my prescriptions, call to book a follow-up, find a clinic), a month calendar marking appointments and follow-ups due, and the selected day's list under it.
+- **Patient record.**
+  - A header with the name in both scripts, age, sex, record number, national ID, phone and home clinic.
+  - A type filter (visits, prescriptions, lab tests, imaging, ECG and echo, operations) with a count on each. Each group has a sticky heading.
+  - The filter is in the address (`#/record?f=lab`), so it survives a reload.
+- **One colour and one icon per record type**, defined once as tokens in `public/shared.css`: visit teal, prescription violet, lab amber, imaging blue, ECG/echo rose, operation slate. They are used on the filter chips, group headings, order rows and dashboard tiles, and always with the label.
+- **Clinic locations.** `clinic.address` was added. "Area · address" is shown on visits, appointments, grants, requests and the clinic browser. The seed uses real Cairo districts (Maadi, Heliopolis) with invented street numbers.
+- **Front desk.**
+  - Where consultations would be, the desk sees a panel explaining that clinical records are visible to doctors only, enforced by the database. The panel also says what the desk can still do.
+  - The desk's dashboard shows appointments today, walk-ins waiting, doctors in, and follow-up calls due.
+- **Dashboard in three bands.**
+  1. Four stat tiles with tinted icon chips.
+  2. Today as a timeline strip, one row per doctor, coloured by status, with a line at the current time. The same strip sits above the schedule table.
+  3. "Needs attention" and a seven-day bar chart drawn with plain `<div>`s.
+- **National ID.** `patient.national_id` is optional and must be 14 digits when given; Arabic-Indic digits are accepted. It is shown on the patient header, and the full number is a fourth search key. A clinic with no access to the patient finds nothing by it (tested).
+- **Schema.** These two columns were added with guarded `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in `db.js` (`ADDITIVE`), which runs on every start. `SCHEMA_VERSION` stays `'4'`, so no data is dropped.
+
 ## Route names in the brief
 
 `POST /api/me/password`, `PATCH /api/appointments/:id/move` and `GET /api/me/record.pdf` are accepted. They map to `/api/auth/password`, `PATCH /api/clinic/appointments/:id` and the printable record page (`/patient/record.html`, saved as PDF by the browser).

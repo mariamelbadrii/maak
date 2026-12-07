@@ -253,7 +253,20 @@ module.exports = function register(ctx) {
                                      coalesce(sum(amount) FILTER (WHERE paid AND to_char(paid_at AT TIME ZONE 'Africa/Cairo', 'YYYY-MM-DD') = @d), 0)::float AS taken_today
                               FROM visit_charge WHERE clinic_id = @c`, { c, d: today });
     const requests = (await t.get(`SELECT count(*)::int AS n FROM access_request WHERE clinic_id = @c AND status = 'pending'`, { c })).n;
-    const out = { date: today, appointments: a, follow_ups: f, fees, access_requests_pending: requests };
+    // Counts every staff role may see: appointments are clinic data, not clinical content.
+    const walkins = (await t.get(`SELECT count(*)::int AS n FROM appointment WHERE clinic_id = @c AND substr(starts_at, 1, 10) = @d AND is_walk_in AND status = 'checked_in'`, { c, d: today })).n;
+    const docs = await t.get(`SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = d.doctor_id AND substr(a.starts_at, 1, 10) = @d AND a.status <> 'cancelled')
+                           AND NOT EXISTS (SELECT 1 FROM doctor_block b WHERE b.doctor_id = d.doctor_id AND b.starts_at <= @now AND b.ends_at > @now))::int AS "in"
+      FROM doctor d WHERE d.clinic_id = @c`, { c, d: today, now: `${today} ${new Date().toLocaleTimeString('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit' })}` });
+    // Patients seen per day over the last seven days, for the "This week" bars.
+    const from = addDays(today, -6);
+    const seenRows = await t.all(`SELECT substr(starts_at, 1, 10) AS day, count(*)::int AS n FROM appointment
+                                  WHERE clinic_id = @c AND status = 'completed' AND substr(starts_at, 1, 10) BETWEEN @f AND @d ${req.user.role === 'doctor' ? 'AND doctor_id = @doc' : ''}
+                                  GROUP BY 1`, { c, f: from, d: today, doc: req.user.doctor_id });
+    const week = Array.from({ length: 7 }, (_, i) => { const day = addDays(from, i); return { day, n: (seenRows.find((r) => r.day === day) || {}).n || 0 }; });
+    const out = { date: today, appointments: a, follow_ups: f, fees, access_requests_pending: requests,
+      walkins_waiting: walkins, doctors: docs, week, seen_week: week.reduce((x, d) => x + d.n, 0) };
     if (req.user.role === 'doctor') {
       out.my_today = (await t.get(`SELECT count(*) FILTER (WHERE status IN ('booked', 'checked_in'))::int AS left, count(*) FILTER (WHERE status = 'checked_in')::int AS waiting
                                    FROM appointment WHERE clinic_id = @c AND doctor_id = @doc AND substr(starts_at, 1, 10) = @d`, { c, doc: req.user.doctor_id, d: today }));
@@ -423,7 +436,7 @@ module.exports = function register(ctx) {
   route('get', '/api/clinics', ['patient'], 'Clinics on Ma’ak, filtered by ?specialty= (a specialty id), with their doctors’ specialties.', async (req, t) => {
     const sid = id(req.query.specialty);
     const clinics = await t.all(`
-      SELECT c.clinic_id, c.name, c.name_ar, c.area, c.phone, c.facility_type, s.label AS specialty, s.label_ar AS specialty_ar
+      SELECT c.clinic_id, c.name, c.name_ar, c.area, c.address, c.phone, c.facility_type, s.label AS specialty, s.label_ar AS specialty_ar
       FROM clinic c LEFT JOIN specialty s ON s.specialty_id = c.specialty_id
       WHERE @s = 0 OR c.specialty_id = @s OR EXISTS (SELECT 1 FROM doctor d WHERE d.clinic_id = c.clinic_id AND d.specialty_id = @s)
       ORDER BY c.name`, { s: sid });

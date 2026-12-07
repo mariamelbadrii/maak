@@ -2,7 +2,8 @@
 // Permissions come from the signed-in account on the server; hiding a button here is only convenience.
 import {
   t, lang, setLang, pick, api, session, useSession, html, raw, $, $$, ymd, addDays, daysBetween, fmtDate, fmtLong,
-  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog, bellButton } from '/shared.js';
+  fmtTime, fmtStamp, relDay, age, nameHtml, toast, msg, tag, openDialog, confirmDialog, showError, formData, icon, demoAccounts, changePasswordDialog, bellButton,
+  typeKey, typeIcon, typeMark, place } from '/shared.js';
 import * as more from '/clinic/more.js';
 const moreViews = more; // `more` is also a local name in apptActions
 
@@ -174,6 +175,7 @@ async function viewToday(date) {
         <button class="btn primary" type="button" id="book">${icon.plus}${t('book.h')}</button>
       </div>
     </div>
+    ${appts.length ? html`<section class="card" aria-labelledby="strip-h" style="margin-bottom:var(--sp-5)"><h2 id="strip-h">${t('dash.strip.day')}</h2>${moreViews.dayStrip(appts, date)}</section>` : ''}
     <div class="today-grid">
       <section aria-labelledby="sched-h">
         <h2 id="sched-h" class="section-title">${t('schedule.h')} <span class="muted small">${t('schedule.count', { n: appts.length, open })}</span></h2>
@@ -402,6 +404,7 @@ async function viewRegister() {
         <div class="field"><label for="r-phone">${t('phone')} <span aria-hidden="true">*</span></label><input id="r-phone" name="phone" type="tel" dir="ltr" required aria-required="true" autocomplete="off"></div>
         <div class="field"><label for="r-dob">${t('dob')}</label><input id="r-dob" name="date_of_birth" type="date" max="${ymd()}"></div>
         <div class="field"><label for="r-sex">${t('sex')}</label><select id="r-sex" name="sex"><option value="">—</option><option value="F">${t('sex.F')}</option><option value="M">${t('sex.M')}</option></select></div>
+        <div class="field"><label for="r-nid">${t('nid')}</label><input id="r-nid" name="national_id" type="text" inputmode="numeric" dir="ltr" maxlength="17" autocomplete="off" aria-describedby="r-nid-h"><span class="hint" id="r-nid-h">${t('nid.hint')}</span></div>
         <div class="field"><label for="r-email">${t('email')}</label><input id="r-email" name="email" type="email" dir="ltr" autocomplete="off" aria-describedby="r-email-h"><span class="hint" id="r-email-h">${t('register.email.hint')}</span></div>
       </div><p class="hint" style="margin-top:.6rem">${t('required.note')}</p></fieldset>
       <fieldset><legend>${t('profile.h')}</legend>${profileFields()}</fieldset>
@@ -416,7 +419,7 @@ async function viewRegister() {
       if (!f.name.trim()) { $('#r-name').setAttribute('aria-invalid', 'true'); throw new Error(t('err.name')); }
       if (f.phone.replace(/\D/g, '').length < 8) { $('#r-phone').setAttribute('aria-invalid', 'true'); throw new Error(t('err.phone')); }
       const r = await api('POST', '/api/clinic/patients', {
-        name: f.name, name_ar: f.name_ar, phone: f.phone, date_of_birth: f.date_of_birth, sex: f.sex, email: f.email,
+        name: f.name, name_ar: f.name_ar, phone: f.phone, date_of_birth: f.date_of_birth, sex: f.sex, email: f.email, national_id: f.national_id,
         profile: { allergies: f.allergies, chronic_conditions: f.chronic_conditions, current_medications: f.current_medications, medical_history: f.medical_history },
       });
       location.hash = `#/patient/${r.patient.patient_id}`;
@@ -449,7 +452,7 @@ async function viewPatient(id) {
       <div>
         <h1>${nameHtml(p.name, p.name_ar)}</h1>
         <p class="sub"><span class="ltr">${p.mrn}</span>${p.sex ? ` · ${t(`sex.${p.sex}`)}` : ''}${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })} (${fmtDate(p.date_of_birth)})` : ''} · <span class="ltr">${p.phone}</span></p>
-        <p class="small muted">${t('home.clinic')}: ${p.home_clinic_name}</p>
+        <p class="small muted">${t('home.clinic')}: ${p.home_clinic_name}${p.national_id ? html` · ${t('nid')}: <span class="ltr">${p.national_id}</span>` : ''}</p>
       </div>
       <div class="row">
         ${shared ? tag('shared', t('shared.since', { date: fmtDate(r.access.since) }), icon.share) : ''}
@@ -464,11 +467,12 @@ async function viewPatient(id) {
       <section aria-labelledby="hist-h">
         <div class="section-title"><h2 id="hist-h">${t('history.h')}</h2></div>
         ${r.visits !== null && isDoctor() ? html`<div class="chips" role="radiogroup" aria-label="${t('filter.h')}" style="margin-bottom:.8rem">
-          <label><input type="radio" name="hf" value="" checked> ${t('filter.visits')}</label>
-          <label><input type="radio" name="hf" value="all"> ${t('filter.alltests')}</label>
-          ${ME.lists.order_types.map((o) => html`<label><input type="radio" name="hf" value="${o.code}"> ${pick(o.label, o.label_ar)}</label>`)}
+          <label class="t-visit"><input type="radio" name="hf" value="" checked> ${typeIcon('visit')}${t('filter.visits')}</label>
+          <label><input type="radio" name="hf" value="all"> ${icon.file}${t('filter.alltests')}</label>
+          ${ME.lists.order_types.map((o) => html`<label class="t-${typeKey(o.code)}"><input type="radio" name="hf" value="${o.code}"> ${typeIcon(o.code)}${pick(o.label, o.label_ar)}</label>`)}
         </div>` : ''}
-        <div id="hist-body">${r.visits === null ? msg('info', t('history.desk'))
+        <div id="hist-body">${r.visits === null ? html`<div class="card desk-note" role="note">${typeMark('visit', icon.lock)}<div><b>${t('history.desk')}</b>
+          <p class="small muted" style="margin-top:.3rem">${t('history.desk.why')}</p><p class="small" style="margin-top:.3rem">${t('history.desk.can')} <a href="#/results">${t('nav.results')}</a></p></div></div>`
     : r.visits.length ? r.visits.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}</div>
       </section>
       <aside aria-label="${t('patient.side')}">

@@ -105,3 +105,4 @@ ul.plain li:last-child { border-bottom: 0; }
   .shell { display: block; }
 }
 .initials-sm { display: inline-grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--sage); color: var(--primary-ink); font-weight: 700; font-size: var(--text-xs); }
+#main .group-h { top: 3.9rem; }

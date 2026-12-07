@@ -196,7 +196,23 @@ export const icon = {
   ban: I('<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>'),
   download: I('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>'),
   eye: I('<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>'),
+  scan: I('<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M12 9v6M10 12h4"/>'),
+  heart: I('<path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/><path d="M3.2 12h4.3l1.5-3 3 6 1.5-3h7.3"/>'),
+  scalpel: I('<path d="M3 21 15.5 8.5a3 3 0 0 1 4.2 0l.3.3a1.5 1.5 0 0 1 0 2.1L12.5 18.4"/><path d="m3 21 4-4M12.5 18.4 9 15"/>'),
+  receipt: I('<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8M12 17.5v-11"/>'),
 };
+
+// One colour and one icon per record type, defined once (tokens in shared.css) and used everywhere the
+// type appears: filter chips, group headings, order rows, dashboard tiles. The label always goes with them.
+const TYPE_KEY = { visit: 'visit', rx: 'rx', lab: 'lab', imaging: 'img', ecg: 'heart', echo: 'heart', operation: 'op', money: 'money', alert: 'alert' };
+const TYPE_IC = { visit: 'stethoscope', rx: 'pill', lab: 'flask', img: 'scan', heart: 'heart', op: 'scalpel', money: 'receipt', alert: 'alert' };
+export const typeKey = (code) => TYPE_KEY[code] || 'visit';
+export const typeIcon = (code) => icon[TYPE_IC[typeKey(code)]];
+// A small labelled chip ("🧪 Lab test") and a square icon tile, both in the type's soft/strong pair.
+export const typeChip = (code, label) => html`<span class="tchip t-${typeKey(code)}">${typeIcon(code)}${label}</span>`;
+export const typeMark = (code, ic) => html`<span class="tmark t-${typeKey(code)}" aria-hidden="true">${ic || typeIcon(code)}</span>`;
+// "Maadi, Cairo · 21 Road 233, Degla"
+export const place = (o) => [o.area || o.clinic_area, o.address || o.clinic_address].filter(Boolean).join(' · ');
 
 export async function demoAccounts() {
   try { return await api('GET', '/api/demo-accounts'); } catch { return { staff: [], patients: [] }; }

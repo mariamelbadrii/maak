@@ -4,7 +4,8 @@
 // each account may see: a hidden button here is only convenience.
 import {
   t, lang, pick, api, html, raw, $, $$, ymd, addDays, fmtDate, fmtLong, fmtTime, fmtStamp, nameHtml, toast, msg, tag,
-  openDialog, confirmDialog, showError, formData, icon, mediaThumbs, wireMedia, attachButton, wireAttach, money } from '/shared.js';
+  openDialog, confirmDialog, showError, formData, icon, mediaThumbs, wireMedia, attachButton, wireAttach, money,
+  typeKey, typeChip, typeMark, typeIcon } from '/shared.js';
 
 let C; // context from clinic.js: { main, me, route, setTitle, isDoctor }
 export function init(ctx) { C = ctx; }
@@ -20,9 +21,9 @@ const specOptions = (sel, blank = true) => html`${blank ? html`<option value="">
 export function orderBlock(o, { own = false } = {}) {
   const doctor = C.isDoctor();
   const isOp = o.type_code === 'operation';
-  return html`<div class="order" id="order-${o.order_id}">
+  return html`<div class="order t-${typeKey(o.type_code)}" id="order-${o.order_id}">
     <div class="order-head">
-      ${tag('type', typeLabel(o), o.type_code === 'lab' ? icon.flask : icon.file)}
+      ${typeChip(o.type_code, typeLabel(o))}
       <b>${o.name}${o.body_site ? html` <span class="muted">— ${o.body_site}</span>` : ''}</b>
       ${o.urgent ? tag('overdue', t('ord.urgent'), icon.alert) : ''}
       ${isOp ? (o.performed_on ? html`<span class="small muted">${t('ord.performed')} ${fmtDate(o.performed_on)}</span>` : '')
@@ -83,7 +84,7 @@ export const referralLines = (refs) => (refs && refs.length ? refs.map((r) => ht
 export async function recordPanel(el, patientId, types) {
   const r = await api('GET', `/api/clinic/patients/${patientId}/record${types ? `?types=${types}` : ''}`);
   el.innerHTML = r.groups.length ? html`${r.groups.map((g) => html`<section class="card" style="margin-bottom:1rem" aria-labelledby="g-${g.type_code}">
-    <h3 id="g-${g.type_code}">${pick(g.label, g.label_ar)} <span class="muted small">(${g.orders.length})</span></h3>
+    <div class="group-h t-${typeKey(g.type_code)}">${typeMark(g.type_code)}<h3 id="g-${g.type_code}">${pick(g.label, g.label_ar)}</h3><span class="count">${t('count.n', { n: g.orders.length })}</span></div>
     ${g.orders.map((o) => html`<div><p class="small muted" style="margin-top:.6rem">${fmtDate(o.performed_on || o.ordered_on)} · ${pick(o.clinic_name, o.clinic_name_ar)} · ${o.doctor_name}
       ${o.shared ? tag('shared', t('shared.short'), icon.share) : ''}</p>${orderBlock(o, { own: !o.shared })}</div>`)}
   </section>`)}`.s : html`<div class="card empty">${t('rec.none')}</div>`.s;
@@ -141,7 +142,7 @@ export function wireConsultExtras(form, orders0) {
     div.setAttribute('role', 'group');
     div.dataset.orderId = o.order_id || '';
     div.innerHTML = html`
-      <label class="field">${t('ord.type')}<select name="type_code">${ME().lists.order_types.map((x) => html`<option value="${x.code}" ${o.type_code === x.code ? raw('selected') : ''}>${pick(x.label, x.label_ar)}</option>`)}</select></label>
+      <label class="field"><span class="ord-type-l">${t('ord.type')}</span><select name="type_code">${ME().lists.order_types.map((x) => html`<option value="${x.code}" ${o.type_code === x.code ? raw('selected') : ''}>${pick(x.label, x.label_ar)}</option>`)}</select></label>
       <label class="field">${t('ord.name')}<input name="name" type="text" value="${o.name || ''}" maxlength="160"></label>
       <label class="field ord-site">${t('ord.site')}<input name="body_site" type="text" value="${o.body_site || ''}" maxlength="80"></label>
       <label class="check"><input type="checkbox" name="urgent" ${o.urgent ? raw('checked') : ''}> ${t('ord.urgent')}</label>
@@ -150,6 +151,7 @@ export function wireConsultExtras(form, orders0) {
       <label class="field" style="grid-column:1/-1">${t('ord.instr')}<input name="instructions" type="text" value="${o.instructions || ''}" maxlength="300"></label>`.s;
     const sync = () => {
       const code = div.querySelector('[name=type_code]').value;
+      div.className = `order-row t-${typeKey(code)}`;
       div.querySelector('.ord-when').hidden = code !== 'operation';
       div.querySelector('.ord-site input').required = !!typeOf(code).needs_site;
     };
@@ -223,30 +225,79 @@ export function drugWarningDialog(warnings, rx) {
   });
 }
 
-// ================================================================ dashboard (US-8.6)
+// ================================================================ dashboard (US-8.6, brief §12.1)
+// Three bands: four stat tiles; today as a timeline strip; "Needs attention" and "This week".
+// Every number here is one the role may see: the front desk's are all counts, never clinical content.
 export async function viewDashboard() {
   C.setTitle(t('nav.home'));
-  const d = await api('GET', '/api/clinic/dashboard');
+  const [d, appts] = await Promise.all([api('GET', '/api/clinic/dashboard'), api('GET', `/api/clinic/appointments?date=${ymd()}`)]);
   const doctor = C.isDoctor();
+  const tiles = doctor ? [
+    tile(d.appointments.booked, t('dash.t.appts'), '#/today', 'visit', icon.calendar, t('dash.c.mine', { n: d.my_today.left })),
+    tile(d.seen_week, t('dash.t.seenweek'), '#/reports?tab=seen', 'rx', icon.users, t('dash.c.today', { n: d.appointments.seen })),
+    tile(d.results_waiting, t('dash.t.results'), '#/results', 'lab', icon.flask, d.urgent_waiting ? t('dash.c.urgent', { n: d.urgent_waiting }) : t('ctx.results')),
+    tile(money(d.fees.taken_today), t('dash.taken'), '#/fees', 'money', icon.receipt, t('ctx.unpaid', { amount: money(d.fees.unpaid_amount) })),
+  ] : [
+    tile(d.appointments.booked, t('dash.t.appts'), '#/today', 'visit', icon.calendar, t('dash.c.expected', { n: d.appointments.expected })),
+    tile(d.walkins_waiting, t('dash.t.walkins'), '#/today', 'img', icon.walk, t('dash.c.waiting', { n: d.appointments.waiting })),
+    tile(`${d.doctors.in}/${d.doctors.total}`, t('dash.t.doctors'), '#/today', 'heart', icon.stethoscope, t('dash.c.doctors')),
+    tile(d.follow_ups.overdue + d.follow_ups.due, t('dash.calls'), '#/followups', 'lab', icon.phone, t('ctx.overdue', { n: d.follow_ups.overdue })),
+  ];
+  const attention = [
+    doctor ? [d.results_waiting, t('dash.a.results'), '#/results', 'lab', icon.flask] : [d.desk_orders_waiting, t('dash.desk'), '#/results', 'lab', icon.flask],
+    [d.follow_ups.overdue, t('dash.a.overdue'), '#/followups', 'alert', icon.phone],
+    [d.access_requests_pending, t('dash.requests'), '#/access', 'visit', icon.key],
+    [d.fees.unpaid, t('dash.unpaid_n'), '#/fees', 'money', icon.receipt],
+    doctor && d.drafts ? [d.drafts, t('dash.drafts'), '#/patients', 'rx', icon.edit] : null,
+  ].filter(Boolean);
+  const max = Math.max(1, ...d.week.map((x) => x.n));
   C.main().innerHTML = html`<div class="page-head"><div><h1>${t('dash.h', { name: ME().user.display_name })}</h1><p class="sub">${fmtLong(d.date)} · ${t('sub.home')}</p></div>
       <a class="btn primary" href="#/today">${icon.calendar}${t('nav.today')}</a></div>
-    ${doctor ? html`<h2 class="section-title">${t('dash.mine')}</h2><div class="stat-grid">
-      ${stat(d.my_today.left, t('dash.my_left'), '#/today', icon.calendar, t('ctx.my_left'))}
-      ${stat(d.my_today.waiting, t('dash.waiting'), '#/today', icon.walk, t('ctx.waiting'))}
-      ${stat(d.drafts, t('dash.drafts'), '#/patients', icon.edit, t('ctx.drafts'))}
-      ${stat(d.results_waiting, t('dash.results'), '#/results', icon.flask, t('ctx.results'))}
-      ${d.urgent_waiting ? stat(d.urgent_waiting, t('dash.urgent'), '#/results', icon.alert, t('ctx.urgent'), 'alert') : ''}
-    </div>` : ''}
-    <h2 class="section-title">${t('dash.clinic')}</h2><div class="stat-grid">
-      ${stat(d.appointments.booked, t('dash.booked'), '#/today', icon.calendar, t('ctx.booked'))}
-      ${stat(d.appointments.waiting, t('dash.waiting'), '#/today', icon.users, t('ctx.waiting'))}
-      ${stat(d.appointments.seen, t('dash.seen'), '#/today', icon.check, t('ctx.seen'))}
-      ${stat(d.follow_ups.overdue + d.follow_ups.due, t('dash.calls'), '#/followups', icon.phone, t('ctx.overdue', { n: d.follow_ups.overdue }), d.follow_ups.overdue ? 'alert' : '')}
-      ${stat(d.access_requests_pending, t('dash.requests'), '#/access', icon.key, t('ctx.requests'))}
-      ${!doctor ? stat(d.desk_orders_waiting, t('dash.desk'), '#/results', icon.flask, t('ctx.desk')) : ''}
-      ${stat(money(d.fees.taken_today), t('dash.taken'), '#/fees', icon.money, t('ctx.taken'))}
-      ${stat(d.fees.unpaid, t('dash.unpaid_n'), '#/fees', icon.clock, t('ctx.unpaid', { amount: money(d.fees.unpaid_amount) }))}
+    <h2 class="sr-only">${t('dash.numbers')}</h2>
+    <div class="stat-grid four">${tiles}</div>
+    <section class="card" aria-labelledby="strip-h"><div class="section-head"><h2 id="strip-h">${t('dash.strip')}</h2><a href="#/today">${t('dash.open.schedule')}</a></div>
+      ${dayStrip(appts)}</section>
+    <div class="dash-two">
+      <section class="card" aria-labelledby="att-h"><h2 id="att-h">${t('dash.attention')}</h2>
+        <ul class="plain att">${attention.map(([n, label, href, type, ic]) => html`<li class="list-row ${n ? '' : 'zero'}">${typeMark(type, ic)}
+          <span class="main"><b>${label}</b></span><span class="num big-n">${n}</span><a class="btn small" href="${href}">${t('open')}<span class="sr-only"> — ${label}</span></a></li>`)}</ul></section>
+      <section class="card" aria-labelledby="wk-h"><h2 id="wk-h">${t(doctor ? 'dash.week.mine' : 'dash.week')}</h2>
+        <p class="small muted">${t('dash.week.sub', { n: d.seen_week })}</p>
+        <div class="bars" role="img" aria-label="${d.week.map((x) => `${fmtDate(x.day, { weekday: 'long', year: undefined })}: ${x.n}`).join(', ')}">
+          ${d.week.map((x) => html`<div class="bar ${x.day === d.date ? 'today' : ''}"><span class="bar-n">${x.n}</span><span class="bar-f" style="block-size:${Math.round((x.n / max) * 100)}%"></span>
+            <span class="bar-l">${fmtDate(x.day, { weekday: 'short', day: undefined, month: undefined, year: undefined })}</span></div>`)}</div></section>
     </div>`.s;
+}
+
+// Today as a strip, one row per doctor: each appointment a block placed by time and coloured by
+// status (the same colours as the status chips), with a line at the current time.
+export function dayStrip(appts, date = ymd()) {
+  const live = appts.filter((a) => a.status !== 'cancelled');
+  const mins = (st) => Number(st.slice(11, 13)) * 60 + Number(st.slice(14, 16));
+  let open = 9 * 60, close = 21 * 60;
+  for (const a of live) { open = Math.min(open, Math.floor(mins(a.starts_at) / 60) * 60); close = Math.max(close, Math.ceil((mins(a.starts_at) + a.duration_min) / 60) * 60); }
+  const span = close - open;
+  const pct = (m) => `${(((m - open) / span) * 100).toFixed(2)}%`;
+  const now = new Date(); const nowM = now.getHours() * 60 + now.getMinutes();
+  const docs = [...new Map(live.map((a) => [a.doctor_id, a])).values()];
+  if (!live.length) return html`<p class="muted" style="margin-top:.6rem">${t('dash.strip.none')}</p>`;
+  const hours = []; for (let h = open; h <= close; h += 60) hours.push(h);
+  return html`<div class="strip" role="list" aria-label="${t('dash.strip')}">
+    ${docs.map((dc) => html`<div class="strip-row" role="listitem"><span class="strip-doc">${pick(dc.doctor_name, dc.doctor_name_ar)}</span>
+      <div class="strip-track">
+        ${live.filter((a) => a.doctor_id === dc.doctor_id).map((a) => {
+    const label = `${fmtTime(a.starts_at)} ${pick(a.patient_name, a.patient_name_ar)} — ${t(`appt.${a.status}`)}`;
+    return html`<a class="slot s-${a.status}" href="#/patient/${a.patient_id}" style="inset-inline-start:${pct(mins(a.starts_at))};inline-size:${(a.duration_min / span * 100).toFixed(2)}%" title="${label}" aria-label="${label}"></a>`;
+  })}
+        ${date === ymd() && nowM >= open && nowM <= close ? html`<span class="now" style="inset-inline-start:${pct(nowM)}" title="${t('dash.now')}"></span>` : ''}
+      </div></div>`)}
+    <div class="strip-row strip-axis" aria-hidden="true"><span class="strip-doc"></span><div class="strip-track">${hours.map((h) => html`<span class="tick" style="inset-inline-start:${pct(h)}">${String(h / 60).padStart(2, '0')}:00</span>`)}</div></div>
+    <p class="strip-key small muted">${['booked', 'checked_in', 'completed', 'no_show'].map((k) => html`<span><i class="slot-key s-${k}"></i>${t(`appt.${k}`)}</span>`)}</p>
+  </div>`;
+}
+
+function tile(n, label, href, type, ic, ctx) {
+  return html`<a class="stat" href="${href}"><span class="top"><span class="l">${label}</span>${typeMark(type, ic)}</span><span class="n">${n}</span><span class="ctx">${ctx}</span></a>`;
 }
 
 // A stat tile: label with an icon at the inline end, a big number, one grey line of context.

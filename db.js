@@ -15,6 +15,18 @@ const path = require('path');
 
 const SCHEMA = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
 const SCHEMA_VERSION = '4';
+// Changes made after version 4 went live. They are additive and guarded, so they run on every start
+// and never drop data: bumping SCHEMA_VERSION would erase what the instructor has typed in.
+const ADDITIVE = `
+ALTER TABLE clinic  ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE patient ADD COLUMN IF NOT EXISTS national_id TEXT;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'patient_national_id_check') THEN
+    ALTER TABLE patient ADD CONSTRAINT patient_national_id_check CHECK (national_id ~ '^[0-9]{14}$');
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS patient_national_id ON patient (national_id);
+`;
 
 // Every table any version created; dropped when the schema version changes (demo data is re-seeded).
 const ALL_TABLES = ['audit_event', 'password_reset', 'notification', 'grant_scope', 'appointment_change', 'doctor_block',
@@ -152,7 +164,10 @@ async function open({ url = process.env.DATABASE_URL, dir } = {}) {
 async function migrate(db) {
   let current = null;
   try { current = (await db.get(`SELECT value FROM maak_meta WHERE key = 'schema_version'`))?.value || null; } catch { /* no schema yet */ }
-  if (current === SCHEMA_VERSION) return false;
+  if (current === SCHEMA_VERSION) {
+    await db.tx(async (t) => { await t.run('SELECT pg_advisory_xact_lock(724655)'); await t.exec(ADDITIVE); });
+    return false;
+  }
   await db.tx(async (t) => {
     await t.run('SELECT pg_advisory_xact_lock(724655)');
     let again = null;
@@ -164,6 +179,7 @@ async function migrate(db) {
     if (again === SCHEMA_VERSION) return;
     await t.exec(PREPARE);
     await t.exec(SCHEMA);
+    await t.exec(ADDITIVE);
     await t.run(`INSERT INTO maak_meta (key, value) VALUES ('schema_version', @v)`, { v: SCHEMA_VERSION });
   });
   return true;

@@ -150,6 +150,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
         { code: 'taken', ar: `هذا الموعد محجوز: لدى ${doctor.name_ar || doctor.name} مريض في ${hit.starts_at.slice(11)}` });
     }
   }
+  const latinDigits = (v) => String(v || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
   function readPatientFields(b) {
     const name = str(b.name, 120);
     const phone = str(b.phone, 30);
@@ -162,7 +163,10 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (dob && (!isDate(dob) || dob > ymd())) throw bad('Date of birth is not valid', 'تاريخ الميلاد غير صحيح');
     if (sex && !['F', 'M'].includes(sex)) throw bad('Sex must be female or male', 'اختر أنثى أو ذكر');
     const nameAr = opt(b.name_ar, 120) || (HAS_ARABIC.test(name) ? name : null);
-    return { name, name_ar: nameAr, phone, email, dob, sex };
+    // The national number is optional: a patient without one must still be registered.
+    const nid = latinDigits(str(b.national_id, 40)).replace(/[\s-]/g, '') || null;
+    if (nid && !/^[0-9]{14}$/.test(nid)) throw bad('The national ID has 14 digits', 'الرقم القومي 14 رقمًا');
+    return { name, name_ar: nameAr, phone, email, dob, sex, nid };
   }
   async function saveProfile(t, pid, b, who) {
     const f = {
@@ -186,7 +190,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   // Visits as the current user may see them. RLS removes what they may not see.
   async function visitsFor(t, where, params) {
     const visits = await t.all(`
-      SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
+      SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
              vc.complaint, vc.examination, vc.diagnosis, vc.treatment_plan, pn.note AS private_note,
              (vc.visit_id IS NOT NULL) AS has_clinical
@@ -444,8 +448,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     let patient, login = null;
     if (b.new_patient) {
       const f = readPatientFields(b.new_patient);
-      patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
-                             VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @c, @at) RETURNING *`, { ...f, c, at: stamp() });
+      patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, national_id, home_clinic_id, created_at)
+                             VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @nid, @c, @at) RETURNING *`, { ...f, c, at: stamp() });
       if (f.email) login = await issueLogin(t, patient, f.email);
     } else {
       patient = await patientOr403(t, b.patient_id);
@@ -527,26 +531,27 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   });
 
   // ================================================================ CLINIC — patients
-  route('get', '/api/clinic/patients', STAFF_ROLES, 'Search ?q= by name (Arabic or English), phone or record number (MK-…). Only patients my clinic may see.', async (req, t) => {
-    const q = str(req.query.q, 80);
+  route('get', '/api/clinic/patients', STAFF_ROLES, 'Search ?q= by name (Arabic or English), phone, record number (MK-…) or 14-digit national ID. Only patients my clinic may see.', async (req, t) => {
+    const q = latinDigits(str(req.query.q, 80));
     const digits = q.replace(/\D/g, '');
     if (q.length < 2 && digits.length < 3) return [];
     return t.all(`
-      SELECT p.patient_id, p.mrn, p.name, p.name_ar, p.phone, p.date_of_birth, p.sex,
+      SELECT p.patient_id, p.mrn, p.name, p.name_ar, p.phone, p.date_of_birth, p.sex, p.national_id,
              (SELECT max(substr(a.starts_at, 1, 10)) FROM appointment a WHERE a.patient_id = p.patient_id AND a.clinic_id = @c
                 AND a.status IN ('completed', 'checked_in')) AS last_seen,
              maak_granted(p.patient_id) AS via_grant
       FROM patient p
       WHERE p.name ILIKE @like OR coalesce(p.name_ar, '') ILIKE @like OR upper(p.mrn) = upper(@q)
          OR (length(@digits) >= 3 AND regexp_replace(p.phone, '\\D', '', 'g') LIKE @dlike)
+         OR (length(@digits) = 14 AND p.national_id = @digits)
       ORDER BY p.name LIMIT 25`, { c: req.user.clinic_id, q, like: `%${q}%`, digits, dlike: `%${digits}%` });
   });
 
   route('post', '/api/clinic/patients', STAFF_ROLES, 'Register a patient: demographics, optional clinical profile, optional email for a patient-app login (password shown once).', async (req, t) => {
     const b = req.body || {};
     const f = readPatientFields(b);
-    const patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
-                                 VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @c, @at) RETURNING *`, { ...f, c: req.user.clinic_id, at: stamp() });
+    const patient = await t.get(`INSERT INTO patient (name, name_ar, phone, email, date_of_birth, sex, national_id, home_clinic_id, created_at)
+                                 VALUES (@name, @name_ar, @phone, @email, @dob, @sex, @nid, @c, @at) RETURNING *`, { ...f, c: req.user.clinic_id, at: stamp() });
     if (b.profile) await saveProfile(t, patient.patient_id, b.profile, req.user.display_name);
     const login = f.email ? await issueLogin(t, patient, f.email) : null;
     return created({ patient, login });
@@ -579,7 +584,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   route('patch', '/api/clinic/patients/:id', STAFF_ROLES, 'Update demographics of a patient my clinic knows.', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
     const f = readPatientFields({ ...p, ...(req.body || {}) });
-    const r = await t.get(`UPDATE patient SET name = @name, name_ar = @name_ar, phone = @phone, email = @email, date_of_birth = @dob, sex = @sex
+    const r = await t.get(`UPDATE patient SET name = @name, name_ar = @name_ar, phone = @phone, email = @email, date_of_birth = @dob, sex = @sex, national_id = @nid
                            WHERE patient_id = @p RETURNING *`, { ...f, p: p.patient_id });
     if (!r) throw new HttpError(403, 'Only a clinic with its own relationship to the patient can edit their details', { code: 'no_access', ar: 'لا يمكن التعديل إلا للعيادة المسجّل لديها المريض' });
     return r;
@@ -892,18 +897,19 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const profile = await t.get('SELECT * FROM patient_profile WHERE patient_id = @p', { p: pid });
     const visits = await visitsFor(t, 'v.patient_id = @p', { p: pid });
     const appointments = await t.all(`
-      SELECT a.appointment_id, a.starts_at, a.reason, a.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
+      SELECT a.appointment_id, a.starts_at, a.reason, a.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar
       FROM appointment a JOIN clinic c ON c.clinic_id = a.clinic_id JOIN doctor d ON d.doctor_id = a.doctor_id
       WHERE a.patient_id = @p AND a.status IN ('booked', 'checked_in') AND a.starts_at >= @today ORDER BY a.starts_at`, { p: pid, today: `${ymd()} 00:00` });
     const reminders = await t.all(`
-      SELECT f.follow_up_id, f.due_date, f.reason, f.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone,
+      SELECT f.follow_up_id, f.due_date, f.reason, f.status, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar
       FROM follow_up f JOIN clinic c ON c.clinic_id = f.clinic_id JOIN doctor d ON d.doctor_id = f.doctor_id
       WHERE f.patient_id = @p AND f.status IN ('open', 'no_answer', 'reached')
         AND NOT EXISTS (SELECT 1 FROM appointment a WHERE a.patient_id = f.patient_id AND a.clinic_id = f.clinic_id
                         AND a.status = 'booked' AND a.starts_at >= @today)
       ORDER BY f.due_date`, { p: pid, today: `${ymd()} 00:00` });
+    patient.home_clinic = await t.get('SELECT name, name_ar, area, address, phone FROM clinic WHERE clinic_id = @c', { c: patient.home_clinic_id });
     return { patient, profile: profile || null, today: ymd(), visits, appointments, reminders };
   });
 
@@ -920,12 +926,12 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       FROM access_code WHERE patient_id = @p AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()
       ORDER BY created_at DESC LIMIT 1`, p);
     const requests = await t.all(`
-      SELECT r.request_id, r.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, maak_staff_name(r.requested_by) AS requested_by,
+      SELECT r.request_id, r.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, maak_staff_name(r.requested_by) AS requested_by,
              ${tsLocal('r.requested_at')} AS requested_at
       FROM access_request r JOIN clinic c ON c.clinic_id = r.clinic_id
       WHERE r.patient_id = @p AND r.status = 'pending' ORDER BY r.requested_at`, p);
     const clinics = await t.all(`
-      SELECT g.grant_id, g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, ${tsLocal('g.granted_at')} AS granted_at,
+      SELECT g.grant_id, g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, ${tsLocal('g.granted_at')} AS granted_at,
              coalesce((SELECT array_agg(s.category ORDER BY s.category) FROM grant_scope s WHERE s.grant_id = g.grant_id), '{}') AS scope
       FROM access_grant g JOIN clinic c ON c.clinic_id = g.clinic_id WHERE g.patient_id = @p AND g.revoked_at IS NULL ORDER BY g.granted_at`, p);
     const history = await t.all(`

@@ -36,6 +36,11 @@ const DOCTORS = [
   [3, 2, 'Dr. Hesham Nassar', 'د. هشام نصار', 'Cardiology', 'DEMO-SYN-15530'],
 ];
 // id, name, Arabic name, phone, email, date of birth, sex, home clinic
+// Street addresses are invented; the areas are real Cairo districts.
+const ADDRESSES = { 1: '21 Road 233, Degla', 2: '7 El-Merghany Street' };
+// Fictional 14-digit national numbers (century, birth date, governorate 01 = Cairo, serial, check digit).
+// Youssef has none: a patient without a national ID must still be registered and found.
+const NATIONAL_IDS = { 1: '26803140101235', 2: '27909020102484', 4: '29012080103361', 5: '25501300101972', 6: '28604170102519' };
 const PATIENTS = [
   [1, 'Ahmed Samir', 'أحمد سمير', '0100 214 7781', 'ahmed.samir@patient.example', '1968-03-14', 'M', 1],
   [2, 'Fatma Hassan', 'فاطمة حسن', '0122 509 3316', 'fatma.hassan@patient.example', '1979-09-02', 'F', 1],
@@ -168,6 +173,7 @@ async function seed(db) {
       await t.run(`INSERT INTO clinic (clinic_id, name, name_ar, area, phone, facility_type, moh_licence_no, joined_at, specialty_id, fee_first, fee_follow_up)
                    VALUES (@id, @name, @ar, @area, @phone, @type, @licence, now() - interval '200 days', @sp, @f1, @f2)`,
       { id, name, ar, area, phone, type, licence, sp: spec[sp], f1, f2 });
+      await t.run('UPDATE clinic SET address = @a WHERE clinic_id = @id', { id, a: ADDRESSES[id] || null });
     }
     // The old free-text specialty is kept (nothing that reads it breaks) and backfilled into the controlled list.
     const fromText = (txt) => { const l = String(txt || '').toLowerCase(); if (!l) return null; const hit = SPECIALTIES.find(([, label]) => label.toLowerCase().includes(l) || l.includes(label.toLowerCase().split(' /')[0])); return hit ? spec[hit[0]] : null; };
@@ -178,6 +184,7 @@ async function seed(db) {
     for (const [id, name, ar, phone, email, dob, sex, home] of PATIENTS) {
       await t.run(`INSERT INTO patient (patient_id, name, name_ar, phone, email, date_of_birth, sex, home_clinic_id, created_at)
                    VALUES (@id, @name, @ar, @phone, @email, @dob, @sex, @home, @c)`, { id, name, ar, phone, email, dob, sex, home, c: `${d(-200)} 10:00` });
+      if (NATIONAL_IDS[id]) await t.run('UPDATE patient SET national_id = @n WHERE patient_id = @id', { id, n: NATIONAL_IDS[id] });
       const p = PROFILES[id];
       await t.run(`INSERT INTO patient_profile (patient_id, allergies, chronic_conditions, current_medications, medical_history, updated_at, updated_by)
                    VALUES (@id, @a, @c, @m, @h, @at, 'Seed data')`, { id, a: p[0], c: p[1], m: p[2], h: p[3], at: now });
@@ -195,6 +202,16 @@ async function seed(db) {
       [5, 3, 2, at(0, '17:00'), 20, 'Angina follow-up', 'booked', false],
       [1, 3, 2, at(0, '17:30'), 15, 'Bisoprolol review', 'booked', false],
     ];
+    // The past week's finished appointments, so "This week" and "patients seen" have something to show.
+    // [days ago, doctor, clinic, how many]; patients 2-6 take turns.
+    const WEEK = [[1, 1, 1, 3], [1, 2, 1, 2], [2, 1, 1, 2], [2, 2, 1, 1], [3, 1, 1, 4], [5, 1, 1, 1], [5, 2, 1, 3], [6, 1, 1, 2], [1, 3, 2, 2], [3, 3, 2, 1]];
+    let turn = 0;
+    for (const [ago, doctor, clinic, n] of WEEK) {
+      for (let i = 0; i < n; i++) {
+        const hh = String(10 + i).padStart(2, '0');
+        appts.push([2 + (turn++ % 5), doctor, clinic, at(-ago, `${hh}:${doctor === 2 ? '30' : '00'}`), 15, 'Review', 'completed', false, at(-ago, `${hh}:${doctor === 2 ? '25' : '00'}`)]);
+      }
+    }
     for (const [patient, doctor, clinic, starts, dur, reason, status, walk, cin, cr, cb, ca] of appts) {
       await t.run(`INSERT INTO appointment (patient_id, doctor_id, clinic_id, starts_at, duration_min, reason, status, is_walk_in,
                                             checked_in_at, completed_at, cancel_reason, cancelled_by, cancelled_at, created_by)

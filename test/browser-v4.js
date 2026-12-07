@@ -26,7 +26,7 @@ async function signIn(page, role, email, password = PW) {
   await page.waitForSelector('#sf');
   await page.check(`input[value=${role}]`); await page.fill('#email', email); await page.fill('#password', password);
   await page.click('#go');
-  await page.waitForSelector(role === 'patient' ? '#rem-h' : '.stat-grid');
+  await page.waitForSelector(role === 'patient' ? '#cal-h' : '.stat-grid');
 }
 function watch(page, who) {
   page.on('pageerror', (e) => errors.push(`${who} pageerror: ${e.message}`));
@@ -66,7 +66,7 @@ function watch(page, who) {
   await ap.click('.bell'); await ap.waitForSelector('.notif');
   await ap.screenshot({ path: S + '04-p-notifications.png', fullPage: true });
   await axe(ap, 'patient notifications');
-  await ap.click('[data-tab=record]'); await ap.waitForSelector('.visit .order');
+  await ap.click('[data-tab=record]'); await ap.waitForSelector('.order');
   await ap.waitForTimeout(1000);
   check((await imagesLoaded(ap)) >= 1, 'patient: images did not load');
   await noSideScroll(ap, 'patient record');
