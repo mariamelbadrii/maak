@@ -95,7 +95,7 @@ async function viewHome() {
   const r = await api('GET', '/api/me/record');
   const acc = await api('GET', '/api/me/access');
   view().innerHTML = html`
-    <h1>${t('p.hello', { name: pick(r.patient.name, r.patient.name_ar).split(' ')[0] })}</h1>
+    <div class="page-head"><div><h1>${t('p.hello', { name: pick(r.patient.name, r.patient.name_ar).split(' ')[0] })}</h1><p class="sub">${t('sub.p.home')}</p></div></div>
     ${acc.requests.length ? html`<div class="msg warn" role="status" style="margin-top:1rem">${icon.bell}<div>${t('p.req.waiting', { n: acc.requests.length })}<br><a href="#/share">${t('p.req.review')}</a></div></div>` : ''}
 
     <section aria-labelledby="rem-h">
@@ -128,8 +128,7 @@ async function viewRecord() {
   const hasOrders = (v) => v.orders && v.orders.length;
   const shown = r.visits.filter((v) => (F === 'rx' ? v.prescriptions.length : F === 'tests' ? hasOrders(v) : true));
   view().innerHTML = html`
-    <h1>${t('p.tab.record')}</h1>
-    <p class="muted">${t('p.record.lead')}</p>
+    <div class="page-head"><div><h1>${t('p.tab.record')}</h1><p class="sub">${t('p.record.lead')}</p></div></div>
     <p style="margin-top:.8rem"><a class="btn" href="/patient/record.html?lang=${lang}" target="_blank" rel="noopener">${icon.download}${t('p.download')}</a></p>
     <p class="small muted" style="margin-top:.3rem">${t('p.download.hint')}</p>
     <section class="card" aria-labelledby="pp-h" style="margin-top:1rem">
@@ -182,8 +181,7 @@ async function viewShare() {
   clearInterval(show.cd);
   const sig = JSON.stringify([a.code && a.code.code_id, a.requests.map((q) => q.request_id), a.clinics.map((c) => c.clinic_id)]);
   view().innerHTML = html`
-    <h1>${t('p.tab.share')}</h1>
-    <p class="muted">${t('p.share.lead')}</p>
+    <div class="page-head"><div><h1>${t('p.tab.share')}</h1><p class="sub">${t('p.share.lead')}</p></div></div>
 
     ${a.requests.length ? html`<section aria-labelledby="rq-h">
       <h2 id="rq-h" class="section-title">${icon.bell} ${t('p.req.h')}</h2>
@@ -305,8 +303,7 @@ async function viewClinics() {
   document.title = `${t('p.tab.clinics')} — Ma'ak`;
   const sel = viewClinics.spec || '';
   const list = await api('GET', `/api/clinics${sel ? `?specialty=${sel}` : ''}`);
-  view().innerHTML = html`<h1>${t('p.clinics.find')}</h1>
-    <p class="muted">${t('p.clinics.lead')}</p>
+  view().innerHTML = html`<div class="page-head"><div><h1>${t('p.clinics.find')}</h1><p class="sub">${t('p.clinics.lead')}</p></div></div>
     <div class="field" style="margin:1rem 0"><label for="spec">${t('set.spec')}</label>
       <select id="spec"><option value="">${t('p.clinics.all')}</option>${ME.lists.specialties.map((x) => html`<option value="${x.specialty_id}" ${String(x.specialty_id) === String(sel) ? raw('selected') : ''}>${pick(x.label, x.label_ar)}</option>`)}</select></div>
     <p class="sr-only" role="status">${t('p.clinics.count', { n: list.length })}</p>
@@ -323,7 +320,7 @@ async function viewClinics() {
 async function viewNotifications() {
   document.title = `${t('notif.h')} — Ma'ak`;
   const n = await api('GET', '/api/me/notifications');
-  view().innerHTML = html`<h1>${t('notif.h')}</h1>
+  view().innerHTML = html`<div class="page-head"><div><h1>${t('notif.h')}</h1><p class="sub">${t('sub.notif')}</p></div></div>
     ${n.unread ? html`<p style="margin:.6rem 0"><button class="btn" id="n-all" type="button">${icon.check}${t('notif.readall')}</button></p>` : ''}
     ${n.items.length ? html`<div class="card">${n.items.map((x) => html`<div class="notif ${x.read ? 'read' : 'unread'}"><span class="dot" aria-hidden="true"></span>
       <div style="flex:1"><b>${pick(x.title, x.title_ar)}</b>${!x.read ? html`<span class="sr-only"> (${t('notif.new')})</span>` : ''}

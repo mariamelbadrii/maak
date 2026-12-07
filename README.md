@@ -78,6 +78,19 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
 - **US-5.4 (no code needed).** *As a patient, when a clinic asks to see my record, I want to approve or reject that request myself, so that no clinic sees my history without my say.* A clinic that enters a valid code creates only a pending request. It sees nothing until the patient approves in the app (`maak_decide_request`, which only that patient can run). The patient can revoke at any time.
 - **Operations in the data model.** An operation is a `clinic_order` with `type_code = 'operation'` and a `performed_on` date. It is not a separate table.
 
+## Look and layout
+
+- **Design tokens.** Spacing scale `--sp-1` to `--sp-7`, type scale `--text-xs` to `--text-2xl` (all rem), `--radius-lg` and `--shadow-card`, in `public/shared.css`.
+- **Every screen** opens with a title, a one-line description and its main action, in English and Arabic.
+- **Clinic sidebar.** The product name with the portal ("Doctor portal" / "Front desk portal"), a card with the user's initials, name and specialty, the sections, and sign out at the bottom.
+- **Top bar.** The clinic name, the language switch, the notification bell with its unread count, and an account menu that holds "Change password".
+- **Dashboard tiles.** A label with an icon, the number, and one line of context; one column on a phone.
+- Layout uses logical properties only, so Arabic mirrors. Checked at 1280px and 390px in both languages, with axe and the keyboard.
+
+## Route names in the brief
+
+`POST /api/me/password`, `PATCH /api/appointments/:id/move` and `GET /api/me/record.pdf` are accepted. They map to `/api/auth/password`, `PATCH /api/clinic/appointments/:id` and the printable record page (`/patient/record.html`, saved as PDF by the browser).
+
 ## The full journey (about 5 minutes)
 
 1. **Register and book (front desk).**

@@ -339,9 +339,9 @@ async function seed(db) {
     await t.run(`UPDATE notification SET created_at = now() - interval '8 days', read_at = now() - interval '7 days' WHERE kind = 'result_ready'`);
     await t.run(`UPDATE notification SET read_at = NULL, created_at = now() - interval '3 hours'
                  WHERE notification_id = (SELECT max(notification_id) FROM notification WHERE kind = 'result_ready' AND title LIKE '%Chest%')`);
-    await t.run(`INSERT INTO notification (user_id, kind, title, title_ar, body, body_ar, link, created_at)
+    await t.run(`INSERT INTO notification (user_id, kind, title, title_ar, body, body_ar, link, created_at, read_at)
                  SELECT user_id, 'reminder', 'Hypertension review in 3 days', 'متابعة الضغط بعد 3 أيام',
-                        'Nile Family Clinic, ' || @when || '.', 'عيادة النيل للأسرة، ' || @when || '.', '#/home', now() - interval '1 hour'
+                        'Nile Family Clinic, ' || @when || '.', 'عيادة النيل للأسرة، ' || @when || '.', '#/home', now() - interval '1 day', now() - interval '20 hours'
                  FROM user_account WHERE patient_id = 1`, { when: at(3, '11:00') });
 
     // Explicit ids were inserted above: move each identity past them.

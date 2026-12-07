@@ -102,6 +102,13 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
 
   // Image uploads only: raw bytes up to 3 MB on this one path, so the global JSON limit stays tight
   // and nothing is base64-inflated.
+  // Route names used in the project brief, mapped onto the routes that implement them.
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/me/password') req.url = '/api/auth/password';
+    else if (req.method === 'PATCH' && /^\/api\/appointments\/\d+\/move$/.test(req.path)) req.url = req.url.replace(/^\/api\/appointments\/(\d+)\/move/, '/api/clinic/appointments/$1');
+    else if (req.method === 'GET' && req.path === '/api/me/record.pdf') return res.redirect(302, '/patient/record.html');
+    next();
+  });
   app.use('/api/orders/:id/media', express.raw({ type: ['image/jpeg', 'image/png'], limit: '3mb' }));
 
   app.use('/api', async (req, res, next) => {

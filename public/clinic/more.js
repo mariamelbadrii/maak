@@ -228,25 +228,31 @@ export async function viewDashboard() {
   C.setTitle(t('nav.home'));
   const d = await api('GET', '/api/clinic/dashboard');
   const doctor = C.isDoctor();
-  const stat = (n, label, href, cls = '') => html`<a class="stat ${cls}" href="${href}"><span class="n">${n}</span><span class="l">${label}</span></a>`;
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('dash.h', { name: ME().user.display_name })}</h1><p class="muted">${fmtLong(d.date)}</p></div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('dash.h', { name: ME().user.display_name })}</h1><p class="sub">${fmtLong(d.date)} · ${t('sub.home')}</p></div>
+      <a class="btn primary" href="#/today">${icon.calendar}${t('nav.today')}</a></div>
     ${doctor ? html`<h2 class="section-title">${t('dash.mine')}</h2><div class="stat-grid">
-      ${stat(d.my_today.left, t('dash.my_left'), '#/today')}
-      ${stat(d.my_today.waiting, t('dash.waiting'), '#/today')}
-      ${stat(d.drafts, t('dash.drafts'), '#/patients')}
-      ${stat(d.results_waiting, t('dash.results'), '#/results')}
-      ${d.urgent_waiting ? stat(d.urgent_waiting, t('dash.urgent'), '#/results') : ''}
+      ${stat(d.my_today.left, t('dash.my_left'), '#/today', icon.calendar, t('ctx.my_left'))}
+      ${stat(d.my_today.waiting, t('dash.waiting'), '#/today', icon.walk, t('ctx.waiting'))}
+      ${stat(d.drafts, t('dash.drafts'), '#/patients', icon.edit, t('ctx.drafts'))}
+      ${stat(d.results_waiting, t('dash.results'), '#/results', icon.flask, t('ctx.results'))}
+      ${d.urgent_waiting ? stat(d.urgent_waiting, t('dash.urgent'), '#/results', icon.alert, t('ctx.urgent'), 'alert') : ''}
     </div>` : ''}
     <h2 class="section-title">${t('dash.clinic')}</h2><div class="stat-grid">
-      ${stat(d.appointments.booked, t('dash.booked'), '#/today')}
-      ${stat(d.appointments.waiting, t('dash.waiting'), '#/today')}
-      ${stat(d.appointments.seen, t('dash.seen'), '#/today')}
-      ${stat(d.follow_ups.overdue + d.follow_ups.due, t('dash.followups', { n: d.follow_ups.overdue }), '#/followups')}
-      ${stat(d.access_requests_pending, t('dash.requests'), '#/access')}
-      ${!doctor ? stat(d.desk_orders_waiting, t('dash.desk'), '#/results') : ''}
-      ${stat(money(d.fees.taken_today), t('dash.taken'), '#/fees')}
-      ${stat(d.fees.unpaid, t('dash.unpaid', { amount: money(d.fees.unpaid_amount) }), '#/fees')}
+      ${stat(d.appointments.booked, t('dash.booked'), '#/today', icon.calendar, t('ctx.booked'))}
+      ${stat(d.appointments.waiting, t('dash.waiting'), '#/today', icon.users, t('ctx.waiting'))}
+      ${stat(d.appointments.seen, t('dash.seen'), '#/today', icon.check, t('ctx.seen'))}
+      ${stat(d.follow_ups.overdue + d.follow_ups.due, t('dash.calls'), '#/followups', icon.phone, t('ctx.overdue', { n: d.follow_ups.overdue }), d.follow_ups.overdue ? 'alert' : '')}
+      ${stat(d.access_requests_pending, t('dash.requests'), '#/access', icon.key, t('ctx.requests'))}
+      ${!doctor ? stat(d.desk_orders_waiting, t('dash.desk'), '#/results', icon.flask, t('ctx.desk')) : ''}
+      ${stat(money(d.fees.taken_today), t('dash.taken'), '#/fees', icon.money, t('ctx.taken'))}
+      ${stat(d.fees.unpaid, t('dash.unpaid_n'), '#/fees', icon.clock, t('ctx.unpaid', { amount: money(d.fees.unpaid_amount) }))}
     </div>`.s;
+}
+
+// A stat tile: label with an icon at the inline end, a big number, one grey line of context.
+function stat(n, label, href, ic, ctx, cls = '') {
+  const body = html`<span class="top"><span class="l">${label}</span>${ic || ''}</span><span class="n">${n}</span>${ctx ? html`<span class="ctx">${ctx}</span>` : ''}`;
+  return href ? html`<a class="stat ${cls}" href="${href}">${body}</a>` : html`<div class="stat ${cls}">${body}</div>`;
 }
 
 // ================================================================ results tray: doctor (unfiled) and front desk (US-7.5)
@@ -255,7 +261,7 @@ export async function viewResults() {
   if (!C.isDoctor()) return viewDesk();
   const list = await api('GET', '/api/clinic/orders');
   const waiting = list.filter((o) => !o.has_result).length;
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.results')}</h1></div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.results')}</h1><p class="sub">${t(C.isDoctor() ? 'sub.results' : 'sub.desk')}</p></div></div>
     <p class="muted">${t('res.tray.lead', { n: waiting })}</p>
     ${list.length ? list.map((o) => html`<div style="margin-top:.8rem"><p class="small"><a href="#/patient/${o.patient_id}">${nameHtml(o.patient_name, o.patient_name_ar)}</a> <span class="muted ltr">${o.mrn}</span> · ${fmtDate(o.ordered_on)}</p>${orderBlock(o, { own: true })}</div>`)
     : html`<div class="card empty">${t('desk.none')}</div>`}`.s;
@@ -263,7 +269,7 @@ export async function viewResults() {
 }
 async function viewDesk() {
   const list = await api('GET', '/api/clinic/desk/orders');
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.results')}</h1></div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.results')}</h1><p class="sub">${t(C.isDoctor() ? 'sub.results' : 'sub.desk')}</p></div></div>
     <p class="muted">${t('desk.lead')}</p>
     ${list.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
       <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('ord.h')}</th><th scope="col">${t('status')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
@@ -280,7 +286,7 @@ export async function viewFees(q) {
   C.setTitle(t('nav.fees'));
   const date = q.get('date') || '';
   const list = await api('GET', `/api/clinic/charges${date ? `?date=${date}` : ''}`);
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.fees')}</h1>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.fees')}</h1><p class="sub">${t('sub.fees')}</p></div>
     <form class="row" id="fee-day"><label for="fee-d">${t('fee.day')}</label><input id="fee-d" type="date" value="${date}" max="${ymd()}" style="width:auto">
       <button class="btn" type="submit">${t('fee.show')}</button>${date ? html`<a class="btn" href="#/fees">${t('fee.unpaid')}</a>` : ''}</form></div>
     <p class="muted">${date ? t('fee.lead.day', { date: fmtLong(date) }) : t('fee.lead')}</p>
@@ -325,13 +331,13 @@ export async function viewReports(q) {
   if (!C.isDoctor()) { C.main().innerHTML = msg('error', t('rep.doctoronly')).s; return; }
   const tab = q.get('tab') || 'takings';
   const tabs = ['takings', 'seen', 'missed'];
-  const head = html`<div class="page-head"><h1>${t('nav.reports')}</h1></div>
+  const head = html`<div class="page-head"><div><h1>${t('nav.reports')}</h1><p class="sub">${t('sub.reports')}</p></div></div>
     <nav class="row" aria-label="${t('nav.reports')}" style="margin-bottom:1rem">${tabs.map((x) => html`<a class="btn ${x === tab ? 'primary' : ''}" href="#/reports?tab=${x}" ${x === tab ? raw('aria-current="page"') : ''}>${t(`rep.${x}`)}</a>`)}</nav>`;
   if (tab === 'takings') {
     const r = await api('GET', '/api/clinic/reports/takings');
     C.main().innerHTML = html`${head}<p class="muted">${t('rep.range', { from: fmtDate(r.from), to: fmtDate(r.to) })}</p>
-      <div class="stat-grid"><div class="stat"><span class="n">${money(r.total)}</span><span class="l">${t('rep.total', { n: r.visits })}</span></div>
-        <div class="stat"><span class="n">${money(r.unpaid.amount)}</span><span class="l">${t('rep.unpaid', { n: r.unpaid.n })}</span></div></div>
+      <div class="stat-grid">${stat(money(r.total), t('rep.total.l'), '', icon.money, t('rep.total', { n: r.visits }))}
+        ${stat(money(r.unpaid.amount), t('rep.unpaid.l'), '', icon.clock, t('rep.unpaid', { n: r.unpaid.n }))}</div>
       ${r.days.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('rep.takings')}</caption>
         <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('rep.visits')}</th><th scope="col">${t('fee.first')}</th><th scope="col">${t('fee.follow_up')}</th><th scope="col">${t('rep.sum')}</th></tr></thead>
         <tbody>${r.days.map((d) => html`<tr><td>${fmtDate(d.day)}</td><td class="num">${d.n}</td><td class="num">${money(d.first)}</td><td class="num">${money(d.follow_up)}</td><td class="num"><b>${money(d.total)}</b></td></tr>`)}</tbody></table></div>`
@@ -339,9 +345,9 @@ export async function viewReports(q) {
   } else if (tab === 'seen') {
     const r = await api('GET', '/api/clinic/reports/seen');
     C.main().innerHTML = html`${head}<p class="muted">${t('rep.range', { from: fmtDate(r.from), to: fmtDate(r.to) })}</p>
-      <div class="stat-grid"><div class="stat"><span class="n">${r.patients}</span><span class="l">${t('rep.patients')}</span></div>
-        <div class="stat"><span class="n">${r.visits.length}</span><span class="l">${t('rep.consults')}</span></div>
-        ${Object.entries(r.by_doctor).map(([d, n]) => html`<div class="stat"><span class="n">${n}</span><span class="l">${d}</span></div>`)}</div>
+      <div class="stat-grid">${stat(r.patients, t('rep.patients'), '', icon.users, t('ctx.period'))}
+        ${stat(r.visits.length, t('rep.consults'), '', icon.stethoscope, t('ctx.period'))}
+        ${Object.entries(r.by_doctor).map(([d, n]) => stat(n, d, '', icon.stethoscope, t('rep.consults')))}</div>
       ${r.visits.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('rep.seen')}</caption>
         <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('doctor')}</th><th scope="col">${t('c.diagnosis')}</th></tr></thead>
         <tbody>${r.visits.map((v) => html`<tr><td>${fmtDate(v.visit_date)}</td><td><a href="#/patient/${v.patient_id}">${nameHtml(v.patient_name, v.patient_name_ar)}</a></td><td>${v.doctor_name}</td><td>${v.diagnosis || ''}</td></tr>`)}</tbody></table></div>`
@@ -364,7 +370,7 @@ export async function viewBlocks() {
   C.setTitle(t('nav.blocks'));
   const list = await api('GET', '/api/clinic/blocks?days=31');
   const docs = ME().clinic.doctors;
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.blocks')}</h1></div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.blocks')}</h1><p class="sub">${t('sub.blocks')}</p></div></div>
     <p class="muted">${t('blk.lead')}</p>
     <form id="blkf" class="card stack" novalidate style="max-width:52rem;margin:1rem 0">
       <h2>${t('blk.add')}</h2>
@@ -405,7 +411,7 @@ export async function viewSettings() {
   C.setTitle(t('nav.settings'));
   const s = await api('GET', '/api/clinic/settings');
   const c = s.clinic;
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('nav.settings')}</h1></div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.settings')}</h1><p class="sub">${t('sub.settings')}</p></div></div>
     <div class="record-grid" style="margin-top:0">
       <div>
         <section class="card stack" aria-labelledby="cs-h">
@@ -477,7 +483,7 @@ function staffDialog() {
 export async function viewNotifications() {
   C.setTitle(t('notif.h'));
   const n = await api('GET', '/api/me/notifications');
-  C.main().innerHTML = html`<div class="page-head"><h1>${t('notif.h')}</h1>${n.unread ? html`<button class="btn" id="n-all" type="button">${icon.check}${t('notif.readall')}</button>` : ''}</div>
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('notif.h')}</h1><p class="sub">${t('sub.notif')}</p></div>${n.unread ? html`<button class="btn" id="n-all" type="button">${icon.check}${t('notif.readall')}</button>` : ''}</div>
     ${n.items.length ? html`<div class="card">${n.items.map((x) => html`<div class="notif ${x.read ? 'read' : 'unread'}"><span class="dot" aria-hidden="true"></span>
       <div style="flex:1"><b>${pick(x.title, x.title_ar)}</b>${!x.read ? html`<span class="sr-only"> (${t('notif.new')})</span>` : ''}${x.body ? html`<div>${pick(x.body, x.body_ar)}</div>` : ''}<div class="small muted">${fmtStamp(x.created_local)}</div></div></div>`)}</div>`
     : html`<div class="card empty">${t('notif.none')}</div>`}`.s;

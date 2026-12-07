@@ -33,6 +33,12 @@ async function boot() {
   }
 }
 
+// "Dr. Hesham Fawzy" → "HF"; Arabic names work the same way.
+function initials(name) {
+  const w = String(name || '').replace(/^(dr\.?|د\.)\s*/i, '').split(/\s+/).filter(Boolean);
+  return ((w[0] || '?')[0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase();
+}
+
 function langButton() {
   return html`<button type="button" class="btn ghost lang-btn" id="lang" lang="${lang === 'ar' ? 'en' : 'ar'}">${icon.globe}${lang === 'ar' ? 'English' : 'العربية'}</button>`;
 }
@@ -55,34 +61,53 @@ function showApp() {
   const app = $('#app');
   app.hidden = false;
   const c = ME.clinic;
+  const doc = ME.user.doctor_id ? (c.doctors || []).find((d) => d.doctor_id === ME.user.doctor_id) : null;
+  const sp = doc && doc.specialty_id ? (ME.lists.specialties || []).find((x) => x.specialty_id === doc.specialty_id) : null;
+  const spec = sp ? pick(sp.label, sp.label_ar) : (doc && doc.specialty) || t(`role.${ME.user.role}`);
+  const ini = initials(ME.user.display_name);
   app.innerHTML = html`<a class="skip" href="#main">${t('skip')}</a>
-    <header class="topbar">
-      <a class="brand" href="#/today"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a>
-      <div><div class="clinic-name">${pick(c.name, c.name_ar)}</div><div class="small muted">${ME.user.display_name} · ${t(`role.${ME.user.role}`)}</div></div>
-      <span class="spacer"></span>
-      ${bellButton(ME.unread)}
-      ${langButton()}
-      <button class="btn ghost" id="chpw" type="button">${icon.key}${t('pw.change')}</button>
-      <button class="btn" id="logout" type="button">${icon.logout}${t('signout')}</button>
-    </header>
     <div class="shell">
-      <nav class="side" aria-label="${t('nav.label')}">
-        <a href="#/home" data-nav="home">${icon.grid}${t('nav.home')}</a>
-        <a href="#/today" data-nav="today">${icon.calendar}${t('nav.today')}</a>
-        <a href="#/patients" data-nav="patients">${icon.users}${t('nav.patients')}</a>
-        <a href="#/results" data-nav="results">${icon.flask}${t('nav.results')}</a>
-        <a href="#/followups" data-nav="followups">${icon.phone}${t('nav.followups')}</a>
-        <a href="#/access" data-nav="access">${icon.key}${t('nav.access')}</a>
-        <a href="#/fees" data-nav="fees">${icon.money}${t('nav.fees')}</a>
-        ${isDoctor() ? html`<a href="#/reports" data-nav="reports">${icon.chart}${t('nav.reports')}</a>` : ''}
-        <a href="#/blocks" data-nav="blocks">${icon.ban}${t('nav.blocks')}</a>
-        <a href="#/settings" data-nav="settings">${icon.settings}${t('nav.settings')}</a>
-      </nav>
-      <main id="main" tabindex="-1"></main>
+      <aside class="side">
+        <div class="brand-block"><a class="brand" href="#/home"><span class="mark" aria-hidden="true">معك</span><span>Ma'ak</span></a>
+          <span class="role">${t(isDoctor() ? 'portal.doctor' : 'portal.desk')}</span></div>
+        <div class="user-card"><span class="initials" aria-hidden="true">${ini}</span><div><b>${ME.user.display_name}</b><span class="small">${spec}</span></div></div>
+        <nav aria-label="${t('nav.label')}">
+          <a href="#/home" data-nav="home">${icon.grid}${t('nav.home')}</a>
+          <a href="#/today" data-nav="today">${icon.calendar}${t('nav.today')}</a>
+          <a href="#/patients" data-nav="patients">${icon.users}${t('nav.patients')}</a>
+          <a href="#/results" data-nav="results">${icon.flask}${t('nav.results')}</a>
+          <a href="#/followups" data-nav="followups">${icon.phone}${t('nav.followups')}</a>
+          <a href="#/access" data-nav="access">${icon.key}${t('nav.access')}</a>
+          <a href="#/fees" data-nav="fees">${icon.money}${t('nav.fees')}</a>
+          ${isDoctor() ? html`<a href="#/reports" data-nav="reports">${icon.chart}${t('nav.reports')}</a>` : ''}
+          <a href="#/blocks" data-nav="blocks">${icon.ban}${t('nav.blocks')}</a>
+          <a href="#/settings" data-nav="settings">${icon.settings}${t('nav.settings')}</a>
+        </nav>
+        <div class="side-foot"><button class="btn ghost" id="logout" type="button">${icon.logout}${t('signout')}</button></div>
+      </aside>
+      <div class="app-col">
+        <header class="topbar">
+          <span class="clinic-name">${pick(c.name, c.name_ar)}</span>
+          <span class="spacer"></span>
+          ${langButton()}
+          ${bellButton(ME.unread)}
+          <details class="account" id="acct">
+            <summary class="btn ghost" aria-label="${t('acct.menu')}"><span class="initials-sm" aria-hidden="true">${ini}</span><span class="account-name">${ME.user.display_name}</span>${icon.down || ''}</summary>
+            <div class="menu">
+              <div class="who"><b>${ME.user.display_name}</b><div class="small muted">${t(`role.${ME.user.role}`)} · ${spec}</div></div>
+              <button class="btn ghost" id="chpw" type="button">${icon.key}${t('pw.change')}</button>
+            </div>
+          </details>
+        </header>
+        <main id="main" tabindex="-1"></main>
+      </div>
     </div>`.s;
+  const acct = $('#acct');
+  document.addEventListener('click', (e) => { if (acct.open && !acct.contains(e.target)) acct.open = false; });
+  acct.addEventListener('keydown', (e) => { if (e.key === 'Escape' && acct.open) { acct.open = false; $('summary', acct).focus(); } });
   $('.skip').onclick = (e) => { e.preventDefault(); main().focus(); };
   wireLang(() => { showApp(); });
-  $('#chpw').onclick = changePasswordDialog;
+  $('#chpw').onclick = () => { acct.open = false; changePasswordDialog(); };
   $('#logout').onclick = async () => {
     try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
     session.set(null); ME = null; location.hash = ''; showLogin();
@@ -137,7 +162,7 @@ async function viewToday(date) {
   const open = appts.filter((a) => a.status === 'booked' || a.status === 'checked_in').length;
   main().innerHTML = html`
     <div class="page-head">
-      <h1>${t('today.h')} <span class="muted" style="font-weight:400">— ${fmtLong(date)}</span></h1>
+      <div><h1>${t('today.h')}</h1><p class="sub">${fmtLong(date)} · ${t('sub.today')}</p></div>
       <div class="row">
         <a class="btn flip" href="#/today?date=${addDays(date, -1)}" aria-label="${t('day.prev')}">${icon.left}</a>
         <label class="sr-only" for="pick-date">${t('day.choose')}</label>
@@ -333,11 +358,11 @@ function bookDialog({ date = ymd(), walkIn = false, appointment = null, patient 
 // ================================================================ PATIENTS: search + register
 async function viewPatients(q) {
   setTitle(t('nav.patients'));
-  main().innerHTML = html`<div class="page-head"><h1>${t('nav.patients')}</h1>
+  main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.patients')}</h1><p class="sub">${t('sub.patients')}</p></div>
     <div class="row"><span class="spacer"></span><a class="btn primary" href="#/patients/new">${icon.plus}${t('register.h')}</a></div></div>
     <form id="sf" role="search" class="row" style="max-width:44rem">
       <label for="sq" class="sr-only">${t('patients.search')}</label>
-      <input id="sq" type="search" value="${q}" placeholder="${t('patients.search.ph')}" aria-describedby="sq-hint" style="flex:1">
+      <span class="search-field">${icon.search}<input id="sq" type="search" value="${q}" placeholder="${t('patients.search.ph')}" aria-describedby="sq-hint"></span>
       <button class="btn" type="submit">${icon.search}${t('search')}</button>
     </form>
     <p class="hint" id="sq-hint">${t('patients.search.hint')}</p>
@@ -369,7 +394,7 @@ const profileFields = (p = {}) => html`
 
 async function viewRegister() {
   setTitle(t('register.h'));
-  main().innerHTML = html`<div class="page-head"><h1>${t('register.h')}</h1></div>
+  main().innerHTML = html`<div class="page-head"><div><h1>${t('register.h')}</h1><p class="sub">${t('sub.register')}</p></div></div>
     <form id="rf" class="stack" novalidate style="max-width:52rem">
       <fieldset><legend>${t('demographics')}</legend><div class="grid2">
         <div class="field"><label for="r-name">${t('name.full')} <span aria-hidden="true">*</span></label><input id="r-name" name="name" type="text" required aria-required="true" autocomplete="off"></div>
@@ -423,7 +448,7 @@ async function viewPatient(id) {
     <div class="page-head patient-head">
       <div>
         <h1>${nameHtml(p.name, p.name_ar)}</h1>
-        <p class="muted"><span class="ltr">${p.mrn}</span>${p.sex ? ` · ${t(`sex.${p.sex}`)}` : ''}${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })} (${fmtDate(p.date_of_birth)})` : ''} · <span class="ltr">${p.phone}</span></p>
+        <p class="sub"><span class="ltr">${p.mrn}</span>${p.sex ? ` · ${t(`sex.${p.sex}`)}` : ''}${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })} (${fmtDate(p.date_of_birth)})` : ''} · <span class="ltr">${p.phone}</span></p>
         <p class="small muted">${t('home.clinic')}: ${p.home_clinic_name}</p>
       </div>
       <div class="row">
@@ -583,7 +608,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
   const ex = await moreViews.consultExtras(v);
   main().innerHTML = html`
     <div class="page-head"><div><h1>${t('consult.h')}${v ? html` ${tag('draft', t('status.draft'), icon.edit)}` : ''}</h1>
-      <p class="muted">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${ME.user.display_name}</p></div>
+      <p class="sub">${nameHtml(p.name, p.name_ar)} · <span class="ltr">${p.mrn}</span>${p.date_of_birth ? ` · ${t('age.years', { n: age(p.date_of_birth) })}` : ''} · ${ME.user.display_name}</p></div>
       <a class="btn" href="#/patient/${p.patient_id}">${t('consult.back')}</a></div>
     ${prof.allergies || prof.current_medications ? html`<div class="msg warn" role="note">${icon.alert}<div>${prof.allergies ? html`<b>${t('profile.allergies')}:</b> ${prof.allergies}` : ''}${prof.current_medications ? html`<br><b>${t('profile.meds')}:</b> ${prof.current_medications}` : ''}</div></div>` : ''}
     <form id="cf" class="stack consult" novalidate style="margin-top:1rem">
@@ -701,7 +726,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
 async function viewFollowups() {
   setTitle(t('nav.followups'));
   const r = await api('GET', '/api/clinic/followups');
-  main().innerHTML = html`<div class="page-head"><h1>${t('nav.followups')}</h1></div>
+  main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.followups')}</h1><p class="sub">${t('sub.followups')}</p></div></div>
     <p class="muted">${t('fu.lead', { end: fmtDate(r.week_end) })}</p>
     ${r.items.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
       <thead><tr><th scope="col">${t('fu.due')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('phone')}</th><th scope="col">${t('doctor')} / ${t('reason')}</th><th scope="col">${t('fu.last')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
@@ -762,7 +787,7 @@ function rebookDialog(f) {
 async function viewAccess() {
   setTitle(t('nav.access'));
   const reqs = await api('GET', '/api/clinic/access-requests');
-  main().innerHTML = html`<div class="page-head"><h1>${t('nav.access')}</h1></div>
+  main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.access')}</h1><p class="sub">${t('sub.access')}</p></div></div>
     <div class="access-grid">
       <section class="card" aria-labelledby="code-h">
         <h2 id="code-h">${t('code.h')}</h2>
