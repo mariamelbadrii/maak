@@ -127,6 +127,23 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     if (!p) throw new HttpError(403, 'This clinic has no access to that patient', { code: 'no_access', ar: 'لا تملك هذه العيادة صلاحية الوصول إلى هذا المريض' });
     return p;
   }
+  // Who may issue a patient's app login: the home clinic's front desk or clinic administrator, while the
+  // patient's relationship with that clinic is live. Checked again inside maak_issue_patient_login.
+  async function accountKeeper(t, p) {
+    const r = await t.get(`SELECT maak_home(@p) AS home, (maak_role() = 'assistant' OR maak_is_clinic_admin()) AS desk`, { p: p.patient_id });
+    return { home: !!r.home, may: !!(r.home && r.desk) };
+  }
+  async function assertAccountKeeper(t, p) {
+    const k = await accountKeeper(t, p);
+    if (!k.home) {
+      throw new HttpError(403, 'Only the clinic that registered this patient can issue their app login',
+        { code: 'not_home_clinic', ar: 'العيادة التي سجّلت المريض وحدها يمكنها إصدار بيانات دخوله' });
+    }
+    if (!k.may) {
+      throw new HttpError(403, 'The front desk or the clinic administrator issues the patient’s app login',
+        { code: 'not_desk', ar: 'يصدر الاستقبال أو مدير العيادة بيانات دخول المريض' });
+    }
+  }
   async function doctorOf(t, clinicId, doctorId) {
     const d = await t.get('SELECT * FROM doctor WHERE doctor_id = @d AND clinic_id = @c', { d: id(doctorId), c: clinicId });
     if (!d) throw bad('Choose a doctor from this clinic', 'اختر طبيبًا من هذه العيادة');
@@ -627,11 +644,15 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
         await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, action) VALUES (@p, @c, @u, @a)`,
           { p: p.patient_id, c, u: req.user.user_id, a: !rel.knows && rel.granted ? 'viewed_shared_history' : 'opened_record' });
       }
-      return { patient: p, profile: profile || null, access: { own: rel.knows, via_grant: rel.granted, since: rel.since, scope: rel.granted ? rel.scope : [] }, visits, appointments, follow_ups: followUps, has_email: hasLogin };
+      const keeper = await accountKeeper(t, p);
+      return { patient: p, profile: profile || null, may_issue_login: keeper.may, access: { home: keeper.home, own: rel.knows, via_grant: rel.granted, since: rel.since, scope: rel.granted ? rel.scope : [] }, visits, appointments, follow_ups: followUps, has_email: hasLogin };
     });
 
-  route('patch', '/api/clinic/patients/:id', STAFF_ROLES, 'Update demographics of a patient my clinic knows.', async (req, t) => {
+  route('patch', '/api/clinic/patients/:id', STAFF_ROLES, 'Update demographics of a patient my clinic registered (and the patient has not revoked).', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
+    if (!(await t.get('SELECT maak_home(@p) AS h', { p: p.patient_id })).h) {
+      throw new HttpError(403, 'Only the clinic that registered this patient can change their details', { code: 'not_home_clinic', ar: 'العيادة التي سجّلت المريض وحدها يمكنها تعديل بياناته' });
+    }
     const f = readPatientFields({ ...p, ...(req.body || {}) });
     const r = await t.get(`UPDATE patient SET name = @name, name_ar = @name_ar, phone = @phone, email = @email, date_of_birth = @dob, sex = @sex, national_id = @nid
                            WHERE patient_id = @p RETURNING *`, { ...f, p: p.patient_id });
@@ -739,8 +760,12 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     });
   }
 
-  route('post', '/api/clinic/patients/:id/login', STAFF_ROLES, 'Create or reset the patient’s app login. Returns a new password, shown once.', async (req, t) => {
+  route('post', '/api/clinic/patients/:id/login', STAFF_ROLES,
+    'Create or reset the patient’s app login. Returns a new password, shown once. Only the front desk or clinic administrator of the clinic that registered the patient, while the patient has not revoked it.', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
+    // Seeing a patient is not owning their account. A clinic with a grant, an appointment or a visit of
+    // its own may read what it is allowed to read; only the home clinic issues credentials.
+    await assertAccountKeeper(t, p);
     const email = str((req.body && req.body.email) || p.email, 160).toLowerCase();
     if (!auth.EMAIL.test(email)) throw bad('Enter the patient’s email address first', 'أدخل البريد الإلكتروني للمريض أولًا');
     if (email !== p.email) await t.run('UPDATE patient SET email = @e WHERE patient_id = @p', { e: email, p: p.patient_id });

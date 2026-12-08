@@ -534,3 +534,30 @@ REVOKE ALL ON FUNCTION maak_write_scope(INTEGER, TEXT[]) FROM PUBLIC, maak_app;
 GRANT EXECUTE ON FUNCTION maak_grant_covers(INTEGER, TEXT, TEXT), maak_order_has_result(INTEGER),
   maak_shared_visit_context(INTEGER), maak_set_grant_scope(INTEGER, TEXT[]),
   maak_decide_request(INTEGER, BOOLEAN, TEXT[]) TO maak_app;
+
+-- ===================================================================== a patient's account belongs to them
+-- Issuing a patient's app login used to need only maak_knows(): any clinic with an appointment or visit of
+-- its own, including one the patient had shared only results with, could set a new password and take the
+-- account. Now: the home clinic only, while the patient has not revoked it (maak_home), and only its front
+-- desk or clinic administrator. The patient's self-service reset covers everyone else.
+CREATE OR REPLACE FUNCTION maak_issue_patient_login(p_patient INTEGER, p_email TEXT, p_hash TEXT, p_name TEXT) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT (maak_is_staff() AND maak_home(p_patient) AND (maak_role() = 'assistant' OR maak_is_clinic_admin())) THEN
+    RETURN 'forbidden';
+  END IF;
+  IF EXISTS (SELECT 1 FROM user_account WHERE lower(email) = lower(p_email) AND patient_id IS DISTINCT FROM p_patient) THEN
+    RETURN 'email_taken';
+  END IF;
+  INSERT INTO user_account (email, password_hash, role, display_name, patient_id)
+    VALUES (lower(p_email), p_hash, 'patient', p_name, p_patient)
+    ON CONFLICT (patient_id) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash,
+                                           display_name = EXCLUDED.display_name;
+  RETURN 'ok';
+END $$;
+
+-- Identity and contact details (name, phone, email, date of birth, national ID) are kept by the home clinic.
+-- A clinic that only knows the patient through a grant, a booking or its own visit reads them, never edits.
+DROP POLICY IF EXISTS patient_edit ON patient;
+CREATE POLICY patient_edit ON patient FOR UPDATE TO maak_app
+  USING (maak_is_staff() AND maak_home(patient_id)) WITH CHECK (maak_is_staff() AND maak_home(patient_id));

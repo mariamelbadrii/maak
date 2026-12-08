@@ -241,6 +241,29 @@ All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` 
 - **The catalogue records an item's default body site** (`default_site`, e.g. "Chest" for a chest X-ray) as well as `needs_site`. Ordering then needs one tap, not a typed body part.
 - **`order_type` is a coarse kind of order, not a clinical taxonomy.** It has five values: lab, imaging, ECG, echo, operation. So a patch test or a skin biopsy is filed as *lab*, and an endoscopy as *operation* (read: procedure). What is ordered is named by `order_catalogue`.
 
+## Security defect found in review: account takeover by a visiting clinic
+
+**How it was found.** A review of a screenshot (Figure 2.8) noticed the *Reset password* control in the Patient app card, shown to a clinic the patient had restricted. It was reproduced against the running system at commit `2109808`.
+
+**What happened.** `POST /api/clinic/patients/:id/login` creates or resets a patient's app login and returns the new password once. Both the route and the database function behind it (`maak_issue_patient_login`) asked only whether the clinic *knows* the patient (`maak_knows`: home clinic, or any appointment or visit there). That is the right question for reading a record and the wrong one for issuing credentials:
+- Any clinic with a booking or a consultation for the patient could set a new password, read it in plaintext, sign in as the patient, then grant itself everything or revoke other clinics. No grant was needed: in the seed, Rawda knew Ahmed through a booked appointment.
+- A grant of any scope, even results-only, was enough to get there: it lets the clinic's doctor write a consultation, after which the clinic "knows" the patient.
+- `PATCH /api/clinic/patients/:id` had the same rule, so such a clinic could also change the patient's name, phone, email or national ID. Changing the email alone did not move the login (self-service recovery uses the account's email, not the patient row's), but with the login route it set both.
+
+**The fix.**
+- Only the home clinic may issue a patient's login or change their details, and only while the patient has not revoked it (`maak_home`). For the login, only its front desk or clinic administrator.
+- Enforced three times: in the route (403 `not_home_clinic` / `not_desk`), in `maak_issue_patient_login`, and in the `patient_edit` RLS policy.
+- The clinic page offers the Patient app card only when the server says this user may issue the login (`may_issue_login`).
+- The team's judgement call: a patient who revoked the home clinic is not reset by it either. Self-service reset (US-7.1) covers that patient.
+
+**The test** (`account: …` in `test/access.test.js`, beside the consent tests):
+- A clinic with results-only consent, its front desk, and the same clinic after writing its own consultation all get 403. So does the hand-written SQL call.
+- A clinic with full consent, both its front desk and its administrator, gets 403. A wide grant is still not account control.
+- Neither clinic can change the email or phone.
+- A refused response contains no password and no email. The patient's password hash is unchanged.
+- The home clinic's front desk gets 200 and the new password works. A home-clinic doctor who is not the administrator gets `not_desk`. After the patient revokes the home clinic, it gets 403 too.
+- Without the fix the test fails, and the failure message is the leak itself: `results-only consent plus its own visit: {"email":"rana.consent@patient.example","password":"…"}`, `200 !== 403`.
+
 ## Route names in the brief
 
 `POST /api/me/password`, `PATCH /api/appointments/:id/move` and `GET /api/me/record.pdf` are accepted. They map to `/api/auth/password`, `PATCH /api/clinic/appointments/:id` and the printable record page (`/patient/record.html`, saved as PDF by the browser).

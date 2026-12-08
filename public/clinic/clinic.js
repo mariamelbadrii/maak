@@ -560,7 +560,7 @@ async function viewPatient(id) {
           ${r.follow_ups.length ? html`<ul class="plain">${r.follow_ups.map((f) => html`<li><b>${fmtDate(f.due_date)}</b> ${fuTag(f)}<div class="small muted">${f.reason || ''} · ${f.doctor_name}</div></li>`)}</ul>`
     : html`<p class="muted">${t('followups.none')}</p>`}
         </section>
-        ${!shared ? html`<section class="card" aria-labelledby="app-h">
+        ${r.may_issue_login ? html`<section class="card" aria-labelledby="app-h">
           <h2 id="app-h">${t('patient.app')}</h2>
           <p class="small muted" style="margin:.4rem 0 .7rem">${r.has_email ? t('papp.has') : t('papp.none')}</p>
           <button class="btn" type="button" id="p-login">${icon.key}${r.has_email ? t('papp.reset') : t('papp.create')}</button>

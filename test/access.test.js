@@ -364,6 +364,74 @@ test('consent 6: revoking a scoped grant leaves the clinic only what it wrote it
   assert.equal(sql.clinic_order + sql.order_result + sql.prescription + sql.profile + sql.allergy, 0, 'SQL: nothing from Nile');
 });
 
+// ---------------------------------------------------------------- a patient's account is not part of the share
+// Reported from a review of Figure 2.8: a clinic with results-only consent reset the patient's password and
+// got it back in plaintext. Seeing a patient is not owning their account.
+test('account: a clinic holding consent (narrow or full) cannot issue or reset the patient’s login; the home desk can', async () => {
+  const c = await consentPatient();
+  const RANA = 'rana.consent@patient.example', AMR = 'dr.amr@rawda-hospital.example', RAWDA_DESK = 'reception@rawda-hospital.example';
+  const amr = await login(AMR), samar = await login(SAMAR);
+  const refusedCleanly = (r, why) => {
+    assert.equal(r.status, 403, `${why}: ${r.text}`);
+    assert.ok(!/"password"/.test(r.text), `${why}: no password in a refused response`);
+    assert.ok(!r.text.includes(RANA), `${why}: no email in a refused response`);
+  };
+  const passwordStill = async (pw) => assert.equal((await call('POST', '/api/auth/login', { body: { email: RANA, password: pw } })).status, 200, 'the patient’s password is untouched');
+  const original = (await db.get('SELECT password_hash FROM user_account WHERE email = @e', { e: RANA })).password_hash;
+
+  // 1. Rawda holds results-only consent. Its doctor (Rawda's clinic administrator) and its front desk are refused.
+  await db.run('DELETE FROM code_attempt');
+  const code1 = (await call('POST', '/api/me/codes', { token: c.pt })).body.code;
+  const rq1 = await call('POST', '/api/clinic/access-requests', { token: amr, body: { code: code1 } });
+  assert.equal((await call('POST', `/api/me/requests/${rq1.body.request_id}`, { token: c.pt, body: { approve: true, categories: ['results'] } })).status, 200);
+  const r1 = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: amr, body: {} });
+  refusedCleanly(r1, 'results-only consent');
+  assert.equal(r1.body.code, 'not_home_clinic');
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login(RAWDA_DESK), body: { email: 'attacker@example.com' } }), 'results-only consent, front desk, new email');
+  // Even after Rawda builds its own relationship (a consultation), it is still not the home clinic.
+  assert.equal((await call('POST', `/api/clinic/patients/${c.pid}/visits`, { token: amr, body: { diagnosis: 'x', shareable_summary: 'y', finalise: true } })).status, 201);
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: amr, body: {} }), 'results-only consent plus its own visit');
+  // And not by hand-written SQL either.
+  await db.as(await uidOf(AMR), async (t) =>
+    assert.equal((await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r', { p: c.pid, e: 'attacker@example.com', h: 'x', n: 'x' })).r, 'forbidden'));
+
+  // 2. Shams holds FULL consent. A wide grant is still not account control.
+  const rid = await shamsAsks(c);
+  assert.equal((await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: true, categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } })).status, 200);
+  const r2 = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: samar, body: {} });
+  refusedCleanly(r2, 'full consent, front desk');
+  assert.equal(r2.body.code, 'not_home_clinic');
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login(HESHAM), body: {} }), 'full consent, clinic administrator');
+  // Nor the longer road: change the email, then use self-service recovery.
+  for (const [who, tok] of [['Rawda', amr], ['Shams', samar]]) {
+    const e = await call('PATCH', `/api/clinic/patients/${c.pid}`, { token: tok, body: { email: 'attacker@example.com', phone: '0100 666 6666' } });
+    assert.equal(e.status, 403, `${who} cannot change contact details: ${e.text}`);
+  }
+  const row = await db.get('SELECT email, phone FROM patient WHERE patient_id = @p', { p: c.pid });
+  assert.equal(row.email, RANA);
+  assert.equal(row.phone, '0100 000 7788');
+  assert.equal((await db.get('SELECT password_hash FROM user_account WHERE email = @e', { e: RANA })).password_hash, original, 'nothing was reset');
+  assert.equal((await call('GET', `/api/clinic/patients/${c.pid}`, { token: samar })).body.may_issue_login, false, 'the control is not offered');
+
+  // 3. The home clinic's front desk still can (registration and genuine recovery keep working).
+  const nadia = await login(NADIA);
+  assert.equal((await call('GET', `/api/clinic/patients/${c.pid}`, { token: nadia })).body.may_issue_login, true);
+  const ok = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: nadia, body: {} });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.body.email, RANA);
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: RANA, password: ok.body.password } })).status, 200);
+  // A home-clinic doctor who is not the clinic administrator does not issue logins.
+  assert.equal((await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login('dr.karim@nile-clinic.example'), body: {} })).body.code, 'not_desk');
+  assert.equal((await call('PATCH', `/api/clinic/patients/${c.pid}`, { token: nadia, body: { phone: '0100 000 7789' } })).status, 200, 'the home desk edits details');
+
+  // The patient revokes the home clinic: it no longer issues their login either.
+  assert.ok((await call('POST', '/api/me/access/1/revoke', { token: c.pt })).body.revoked >= 1);
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: nadia, body: {} }), 'revoked home clinic');
+  await passwordStill(ok.body.password);
+  consent.pt = await login(RANA, ok.body.password);
+  for (const k of [2, 3]) await call('POST', `/api/me/access/${k}/revoke`, { token: consent.pt });
+});
+
 test('direct database checks: Row Level Security holds even for hand-written SQL', async () => {
   const uid = async (email) => (await db.get('SELECT user_id FROM user_account WHERE email = @e', { e: email })).user_id;
   const fatma = await uid(FATMA), nadia = await uid(NADIA), hesham = await uid(HESHAM);
