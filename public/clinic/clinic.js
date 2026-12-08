@@ -562,8 +562,9 @@ async function viewPatient(id) {
         </section>
         ${r.may_issue_login ? html`<section class="card" aria-labelledby="app-h">
           <h2 id="app-h">${t('patient.app')}</h2>
-          <p class="small muted" style="margin:.4rem 0 .7rem">${r.has_email ? t('papp.has') : t('papp.none')}</p>
-          <button class="btn" type="button" id="p-login">${icon.key}${r.has_email ? t('papp.reset') : t('papp.create')}</button>
+          ${r.has_login ? html`<p class="small muted" style="margin:.4rem 0 0">${t('papp.has')} ${t('papp.own')}</p>`
+    : html`<p class="small muted" style="margin:.4rem 0 .7rem">${t('papp.none')}</p>
+          <button class="btn" type="button" id="p-login">${icon.key}${t('papp.create')}</button>`}
         </section>` : ''}
       </aside>
     </div>`.s;

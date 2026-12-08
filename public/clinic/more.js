@@ -5,7 +5,7 @@
 import {
   t, lang, pick, api, html, raw, $, $$, ymd, addDays, fmtDate, fmtLong, fmtTime, fmtStamp, nameHtml, toast, msg, tag,
   openDialog, confirmDialog, showError, formData, icon, mediaThumbs, wireMedia, attachButton, wireAttach, money,
-  typeKey, typeChip, typeMark, typeIcon, picker } from '/shared.js';
+  typeKey, typeChip, typeMark, typeIcon, picker , authoriseResetDialog } from '/shared.js';
 
 let C; // context from clinic.js: { main, me, route, setTitle, isDoctor, isAdmin, myName }
 export function init(ctx) { C = ctx; }
@@ -558,6 +558,7 @@ export async function viewStaff() {
   C.setTitle(t('nav.staff'));
   if (!adminGuard()) return;
   const s = await api('GET', '/api/clinic/settings');
+  const resets = await api('GET', '/api/clinic/resets').catch(() => []);
   C.main().innerHTML = html`${adminHead(t('nav.staff'), t('sub.staff'))}
     <section class="card" aria-labelledby="st-h">
       <div class="row"><h2 id="st-h" style="flex:1">${pick(s.clinic.name, s.clinic.name_ar)}</h2><button class="btn primary small" type="button" id="st-add">${icon.plus}${t('staff.add')}</button></div>
@@ -566,17 +567,22 @@ export async function viewStaff() {
         <td class="ltr">${u.email}</td><td>${t(`role.${u.role}`)}</td>
         <td>${u.deactivated_at ? tag('cancelled', t('staff.off')) : tag('final', t('staff.on'), icon.check)}</td>
         <td>${u.user_id !== ME().user.user_id ? html`<div class="row" style="gap:.4rem">
-          ${u.deactivated_at ? '' : html`<button type="button" class="btn small" data-staff-pw="${u.user_id}">${icon.key}${t('staff.newpw')}<span class="sr-only"> — ${u.display_name}</span></button>`}
           <button type="button" class="btn small ${u.deactivated_at ? '' : 'danger'}" data-staff-active="${u.user_id}" data-on="${u.deactivated_at ? '1' : ''}">${t(u.deactivated_at ? 'staff.reactivate' : 'staff.deactivate')}<span class="sr-only"> — ${u.display_name}</span></button></div>`
     : html`<span class="small muted">${t('staff.you')}</span>`}</td></tr>`)}</tbody></table></div>
       <p class="hint" style="margin-top:.6rem">${t('staff.hint')}</p>
+    </section>
+    <section class="card" aria-labelledby="help-h" style="margin-top:1rem">
+      <h2 id="help-h">${t('help.h')}</h2>
+      <p class="small muted" style="margin:.3rem 0 .7rem">${t('help.clinic.lead')}</p>
+      ${resets.length ? html`<ul class="plain">${resets.map((r) => html`<li class="row" style="gap:.6rem;padding:.4rem 0"><div style="flex:1"><b>${r.display_name}</b> <span class="small muted">· ${t(`role.${r.role}`)} · ${t('help.asked', { when: r.requested_local })}</span></div>
+        <button type="button" class="btn small primary" data-help="${r.reset_id}">${t('help.authorise')}<span class="sr-only"> — ${r.display_name}</span></button></li>`)}</ul>`
+    : html`<p class="muted">${t('help.none')}</p>`}
     </section>`.s;
-  $('#st-add').onclick = staffDialog;
-  $$('[data-staff-pw]').forEach((b) => { b.onclick = async () => {
-    const u = s.staff.find((x) => x.user_id === Number(b.dataset.staffPw));
-    if (!(await confirmDialog({ title: t('staff.newpw'), text: t('staff.newpw.text', { name: u.display_name }), ok: t('staff.newpw') }))) return;
-    try { const r = await api('POST', `/api/clinic/staff/${u.user_id}/password`); showLogin({ email: u.email, password: r.password, name: u.display_name }); } catch (e) { toast(e.message); }
+  $$('[data-help]').forEach((b) => { b.onclick = () => {
+    const r = resets.find((x) => x.reset_id === Number(b.dataset.help));
+    authoriseResetDialog(r, `/api/clinic/resets/${r.reset_id}/approve`, () => C.route());
   }; });
+  $('#st-add').onclick = staffDialog;
   $$('[data-staff-active]').forEach((b) => { b.onclick = async () => {
     const u = s.staff.find((x) => x.user_id === Number(b.dataset.staffActive));
     const on = !!b.dataset.on;

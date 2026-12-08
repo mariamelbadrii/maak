@@ -561,3 +561,66 @@ END $$;
 DROP POLICY IF EXISTS patient_edit ON patient;
 CREATE POLICY patient_edit ON patient FOR UPDATE TO maak_app
   USING (maak_is_staff() AND maak_home(patient_id)) WITH CHECK (maak_is_staff() AND maak_home(patient_id));
+
+-- ===================================================================== every account resets its own password
+-- The instructor's rule: the doctor resets the doctor's password, the front desk the front desk's, the patient
+-- the patient's, and any of them can go back to an administrator. Nobody resets anybody else's.
+--   * A clinic issues a patient's FIRST login only (home clinic, front desk or clinic administrator). Once the
+--     patient has a login, no staff account can change it.
+--   * The clinic administrator no longer sets a colleague's password.
+--   * Escalation (US-7.3): the account holder asks for help and is shown a reference. The approver types that
+--     reference to authorise; the token stays with the holder's own browser. The approver never sees a token
+--     or a password. Clinic administrators approve their own clinic's doctors and front desk; the platform
+--     administrator approves patients and clinic administrators.
+ALTER TABLE password_reset ADD COLUMN IF NOT EXISTS via_admin BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE password_reset ADD COLUMN IF NOT EXISTS reference_hash TEXT;
+
+CREATE OR REPLACE FUNCTION maak_issue_patient_login(p_patient INTEGER, p_email TEXT, p_hash TEXT, p_name TEXT) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT (maak_is_staff() AND maak_home(p_patient) AND (maak_role() = 'assistant' OR maak_is_clinic_admin())) THEN
+    RETURN 'forbidden';
+  END IF;
+  IF EXISTS (SELECT 1 FROM user_account WHERE patient_id = p_patient) THEN RETURN 'has_login'; END IF;
+  IF EXISTS (SELECT 1 FROM user_account WHERE lower(email) = lower(p_email)) THEN RETURN 'email_taken'; END IF;
+  INSERT INTO user_account (email, password_hash, role, display_name, patient_id)
+    VALUES (lower(p_email), p_hash, 'patient', p_name, p_patient);
+  RETURN 'ok';
+END $$;
+
+-- Does this patient have an app login? Only for staff who may see the patient; nothing else about the account.
+CREATE OR REPLACE FUNCTION maak_patient_has_login(p INTEGER) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT maak_is_staff() AND maak_sees_patient(p) AND EXISTS (SELECT 1 FROM user_account WHERE patient_id = p)
+$$;
+
+-- Retired: a clinic administrator setting a colleague's password. Kept so nothing that calls it can succeed.
+CREATE OR REPLACE FUNCTION maak_reset_staff_password(p_user INTEGER, p_hash TEXT) RETURNS TEXT
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = public AS $$ SELECT 'forbidden'::text $$;
+
+-- Help requests a clinic administrator may authorise: their own clinic's doctors and front desk, not other
+-- clinic administrators, not themselves. Name and when, never the token or the reference.
+CREATE OR REPLACE FUNCTION maak_clinic_resets()
+RETURNS TABLE (reset_id INTEGER, display_name TEXT, email TEXT, role TEXT, requested_at TIMESTAMPTZ)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT r.reset_id, u.display_name, u.email, u.role, r.requested_at
+  FROM password_reset r JOIN user_account u ON u.user_id = r.user_id
+  WHERE maak_is_clinic_admin() AND r.via_admin AND r.approved_at IS NULL AND r.used_at IS NULL AND r.expires_at > now()
+    AND u.clinic_id = maak_clinic() AND u.role IN ('doctor', 'assistant') AND NOT u.is_clinic_admin
+    AND u.user_id <> maak_uid() AND u.deactivated_at IS NULL
+  ORDER BY r.requested_at
+$$;
+
+CREATE OR REPLACE FUNCTION maak_clinic_approve_reset(p_reset INTEGER, p_reference_hash TEXT) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+DECLARE r password_reset%ROWTYPE;
+BEGIN
+  IF NOT maak_is_clinic_admin() THEN RETURN 'forbidden'; END IF;
+  SELECT x.* INTO r FROM password_reset x JOIN maak_clinic_resets() m ON m.reset_id = x.reset_id WHERE x.reset_id = p_reset FOR UPDATE OF x;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  IF r.reference_hash IS DISTINCT FROM p_reference_hash THEN RETURN 'bad_reference'; END IF;
+  UPDATE password_reset SET approved_at = now(), approved_by = maak_uid() WHERE reset_id = p_reset;
+  RETURN 'ok';
+END $$;
+
+GRANT EXECUTE ON FUNCTION maak_patient_has_login(INTEGER), maak_clinic_resets(), maak_clinic_approve_reset(INTEGER, TEXT) TO maak_app;

@@ -156,7 +156,7 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
   - Test: *revoking the HOME clinic…* in `test/access.test.js`. It checks every doctor and desk route and direct SQL for sentinel values. It fails without the fix (checked by removing the fix).
 - **Clinic administrator** (`user_account.is_clinic_admin`, checked by `maak_is_clinic_admin()`; `maak_is_staff()` is unchanged).
   - Whoever applied through `/join` gets the flag when the platform administrator approves the clinic, doctor or front desk.
-  - It opens staff (add, reset password, deactivate, reactivate), fees setup, reports and takings, and the clinic profile (names, area, address, phone, working hours).
+  - It opens staff (add, deactivate, reactivate, and authorise a colleague's password reset without seeing it), fees setup, reports and takings, and the clinic profile (names, area, address, phone, working hours).
   - It changes **no** clinical permission. A front-desk administrator still sees no consultations; a doctor administrator reads exactly what any doctor at the clinic reads.
   - A deactivated login is signed out at once and cannot sign in; what that person wrote stays.
   - **The platform administrator and the clinic administrator are different people, and neither reads a patient record.** The platform administrator approves clinics. It can no longer create clinic logins: a password it had seen once would be a way into patient records. Each clinic now adds its own staff.
@@ -250,19 +250,26 @@ All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` 
 - A grant of any scope, even results-only, was enough to get there: it lets the clinic's doctor write a consultation, after which the clinic "knows" the patient.
 - `PATCH /api/clinic/patients/:id` had the same rule, so such a clinic could also change the patient's name, phone, email or national ID. Changing the email alone did not move the login (self-service recovery uses the account's email, not the patient row's), but with the login route it set both.
 
-**The fix.**
-- Only the home clinic may issue a patient's login or change their details, and only while the patient has not revoked it (`maak_home`). For the login, only its front desk or clinic administrator.
-- Enforced three times: in the route (403 `not_home_clinic` / `not_desk`), in `maak_issue_patient_login`, and in the `patient_edit` RLS policy.
-- The clinic page offers the Patient app card only when the server says this user may issue the login (`may_issue_login`).
-- The team's judgement call: a patient who revoked the home clinic is not reset by it either. Self-service reset (US-7.1) covers that patient.
+**The first fix (982f34b)** limited the reset to the home clinic's front desk and administrator. The instructor's rule then replaced it: **every account resets its own password, and any of them can go back to an administrator.** Nobody resets anybody else's.
 
-**The test** (`account: …` in `test/access.test.js`, beside the consent tests):
-- A clinic with results-only consent, its front desk, and the same clinic after writing its own consultation all get 403. So does the hand-written SQL call.
-- A clinic with full consent, both its front desk and its administrator, gets 403. A wide grant is still not account control.
-- Neither clinic can change the email or phone.
-- A refused response contains no password and no email. The patient's password hash is unchanged.
-- The home clinic's front desk gets 200 and the new password works. A home-clinic doctor who is not the administrator gets `not_desk`. After the patient revokes the home clinic, it gets 403 too.
-- Without the fix the test fails, and the failure message is the leak itself: `results-only consent plus its own visit: {"email":"rana.consent@patient.example","password":"…"}`, `200 !== 403`.
+**The rule as built.**
+- **First login only.** `POST /api/clinic/patients/:id/login` now *creates* a patient's first app login, and nothing else. Only the home clinic's front desk or clinic administrator can do it, and only while the patient has not revoked that clinic. Once the patient has a login, every staff account gets 409 `has_login` and no password. Enforced in the route and in `maak_issue_patient_login`. The patient record shows "Only the patient can reset it" in place of a Reset button.
+- **Staff too.** The clinic administrator's "New password" for a colleague is gone. The route answers 403 `own_password`, and `maak_reset_staff_password` always refuses.
+- **Self-service for everyone (US-7.1).** "Forgot password?" works the same for doctor, front desk and patient. You get a single-use link that expires after 30 minutes, and resetting ends every session. In the demo the link is shown on screen, labelled as a simulation.
+- **Escalation (US-7.3, now in scope).** "I cannot use my email" gives the person a reference (e.g. `K7P-3QX`) to read out, and their own page keeps the token.
+  - The administrator checks who they are speaking to and types the reference to authorise. Only then does the token work, and the person's page offers "Set my new password".
+  - The approver never sees a token or a password: the list shows a name and a time, and the approval response is `{ok: true}`.
+  - The clinic administrator approves their own clinic's doctors and front desk. The platform administrator approves patients and clinic administrators. Nobody approves their own request.
+- **Contact details.** Only the home clinic edits a patient's name, phone, email or national ID (route and the `patient_edit` policy), so a visiting clinic cannot redirect recovery.
+
+**The tests** (`password 1`–`password 5` in `test/access.test.js`, beside the consent tests):
+1. A clinic with results-only consent gets 403, before and after writing its own consultation; so does a clinic with full consent. Refused responses carry no password, no link and no email.
+2. A home-clinic doctor gets 403. The home front desk and the clinic administrator get 409 once a login exists. The hand-written SQL call returns `has_login`, and the password hash is unchanged. A clinic administrator cannot set a colleague's password.
+3. The home front desk creates a first login for a patient who has none, and the second call is refused.
+4. A patient resets their own password: the link works once, expires, and every other session ends.
+5. An authorised reset: before approval the token is refused (`awaiting_approval`). The list holds no token or reference. A wrong reference is refused. The approval response has no password or link. The account holder then sets the password. Routing is also checked: Nile's administrator gets Nile's doctor, not Shams's administrator and not the platform; the platform gets patients and clinic administrators.
+
+The fix-failing evidence from the first fix still stands. Without it, the old code returned `{"email":"rana.consent@patient.example","password":"…"}` to a clinic holding results-only consent.
 
 ## Route names in the brief
 
@@ -512,13 +519,13 @@ Not done: a session with a real screen-reader user. Automated tools and the chec
 ## Known limitations
 
 - **Images are stored in the database** (`BYTEA`, 3 MB each, reduced on the phone before upload). That suits a demo; a real deployment would use object storage.
-- **Password reset.** There is no mail server. The reset link is shown on screen and labelled "in production this is emailed". This works only while demo accounts are enabled. It is never offered for admin or examiner accounts. The link works once, for 30 minutes, and resetting signs out every session. An administrator-approved reset exists behind `RESET_NEEDS_APPROVAL=1`; it is off and not in the interface.
+- **Password reset.** There is no mail server. The reset link is shown on screen and labelled "in production this is emailed". This works only while demo accounts are enabled. It is never offered for admin or examiner accounts. The link works once, for 30 minutes, and resetting signs out every session. Someone who cannot use their email asks an administrator, who authorises with the reference they read out and never sees the password or link.
 - **PDF.** "Download my record" opens a printable page; the browser's "Save as PDF" makes the file. This keeps Arabic text shaped correctly without a server-side PDF library.
 - **Session tokens.** Tokens are kept in the browser's `localStorage`. An HttpOnly cookie would be stronger against cross-site scripting. The risk is reduced because every page escapes all user text before display.
 - **Reminders.** They appear only inside the app; there is no SMS, email or push (out of scope). The patient sees them when they open the app.
 - **Language.** Clinical free text appears exactly as the clinician typed it and is not translated (out of scope). The interface is fully bilingual.
 - **Time zone.** It is fixed to Africa/Cairo for all clinics.
-- **Account management.** The clinic administrator manages its own staff. Anyone else's lost password is reset by the administrator or by the email link.
+- **Account management.** The clinic administrator adds and deactivates its own staff. Every account resets its own password; administrators only authorise. How a patient's first login is issued (a password shown once at the desk) is unchanged, pending the instructor's answer on 9 December.
 - **Revocation in an open page.** The API refuses access at once after a revoke. A Shams page that is already open notices within about 8 seconds.
 - **Free hosting.** The free Neon database pauses when idle, so the first request after a pause can take a few seconds.
 - **Prescriptions.** A line can be picked from the Egyptian drug register or typed. The allergy warning checks the recorded allergen against the drug's ingredients and class, using a small hand-written set of known patterns. That covers 16 drug classes (penicillins, cephalosporins, carbapenems, sulfonamides, NSAIDs, salicylates, macrolides, quinolones, tetracyclines, aminoglycosides, opioids, iodinated contrast, amide local anaesthetics, ACE inhibitors, nitroimidazoles, aromatic anticonvulsants) and 23 single drugs, and nothing outside those lists. An allergy typed as text, and the 90-day duplicate warning, are word matches. None of this is an interaction check. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.

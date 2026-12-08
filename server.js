@@ -238,6 +238,10 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     const r = await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r',
       { p: patient.patient_id, e: email, h: auth.hashPassword(password), n: patient.name });
     if (r.r === 'email_taken') throw new HttpError(409, 'Another account already uses that email', { code: 'email_taken', ar: 'هذا البريد مستخدم لحساب آخر' });
+    if (r.r === 'has_login') {
+      throw new HttpError(409, 'This patient already has an app login. Only the patient resets it: “Forgot password?” on the sign-in page, or ask Ma’ak support.',
+        { code: 'has_login', ar: 'للمريض حساب بالفعل. المريض وحده يعيد ضبطه: "نسيت كلمة المرور؟" في صفحة الدخول، أو يطلب من دعم معك.' });
+    }
     if (r.r !== 'ok') throw new HttpError(403, 'Not allowed', { code: 'no_access' });
     return { email, password };
   }
@@ -639,13 +643,13 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
         WHERE a.patient_id = @p AND a.clinic_id = @c ORDER BY a.starts_at DESC LIMIT 20`, { p: p.patient_id, c });
       const followUps = await t.all(`SELECT f.*, d.name AS doctor_name FROM follow_up f JOIN doctor d ON d.doctor_id = f.doctor_id
                                      WHERE f.patient_id = @p ORDER BY f.due_date DESC`, { p: p.patient_id });
-      const hasLogin = !!(await t.get(`SELECT maak_knows(@p) AND EXISTS (SELECT 1 FROM patient WHERE patient_id = @p AND email IS NOT NULL) AS x`, { p: p.patient_id })).x;
+      const hasLogin = !!(await t.get('SELECT maak_patient_has_login(@p) AS x', { p: p.patient_id })).x;
       if (req.query.poll !== '1') {
         await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, action) VALUES (@p, @c, @u, @a)`,
           { p: p.patient_id, c, u: req.user.user_id, a: !rel.knows && rel.granted ? 'viewed_shared_history' : 'opened_record' });
       }
       const keeper = await accountKeeper(t, p);
-      return { patient: p, profile: profile || null, may_issue_login: keeper.may, access: { home: keeper.home, own: rel.knows, via_grant: rel.granted, since: rel.since, scope: rel.granted ? rel.scope : [] }, visits, appointments, follow_ups: followUps, has_email: hasLogin };
+      return { patient: p, profile: profile || null, may_issue_login: keeper.may, access: { home: keeper.home, own: rel.knows, via_grant: rel.granted, since: rel.since, scope: rel.granted ? rel.scope : [] }, visits, appointments, follow_ups: followUps, has_login: hasLogin };
     });
 
   route('patch', '/api/clinic/patients/:id', STAFF_ROLES, 'Update demographics of a patient my clinic registered (and the patient has not revoked).', async (req, t) => {
@@ -761,7 +765,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   }
 
   route('post', '/api/clinic/patients/:id/login', STAFF_ROLES,
-    'Create or reset the patient’s app login. Returns a new password, shown once. Only the front desk or clinic administrator of the clinic that registered the patient, while the patient has not revoked it.', async (req, t) => {
+    'Create the patient’s FIRST app login. Returns a password, shown once. Only the front desk or clinic administrator of the clinic that registered the patient, while the patient has not revoked it; refused (409 has_login) once a login exists — nobody resets another account’s password.', async (req, t) => {
     const p = await patientOr403(t, req.params.id);
     // Seeing a patient is not owning their account. A clinic with a grant, an appointment or a visit of
     // its own may read what it is allowed to read; only the home clinic issues credentials.

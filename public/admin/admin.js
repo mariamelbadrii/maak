@@ -1,7 +1,7 @@
 // Ma'ak platform admin: review applications to join (check licences, approve or turn down),
 // see every clinic and who works there. Each clinic's own administrator adds its staff. The admin cannot read any patient record.
 import { t, lang, setLang, api, useSession, session, html, $, $$, formData, showError, msg, icon, tag, openDialog, toast,
-  changePasswordDialog, demoAccounts, LOCALE, pick } from '/shared.js';
+  changePasswordDialog, demoAccounts, LOCALE, pick, authoriseResetDialog } from '/shared.js';
 
 useSession('admin');
 const when = (ts) => (ts ? new Date(ts).toLocaleString(LOCALE(), { dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -63,6 +63,7 @@ function shell() {
     <div class="tabbar" role="tablist" aria-label="${t('ad.title')}">
       <button type="button" role="tab" id="t-apps" aria-controls="main" aria-selected="${tab === 'apps'}">${t('ad.apps')} <span id="cnt"></span></button>
       <button type="button" role="tab" id="t-clinics" aria-controls="main" aria-selected="${tab === 'clinics'}">${t('ad.clinics')}</button>
+      <button type="button" role="tab" id="t-help" aria-controls="main" aria-selected="${tab === 'help'}">${t('help.h')}</button>
       <button type="button" role="tab" id="t-audit" aria-controls="main" aria-selected="${tab === 'audit'}">${t('ad.audit')}</button></div>
     <main id="main" tabindex="-1" role="tabpanel"></main></div>`.s;
   $('#lang').onclick = () => { setLang(lang === 'ar' ? 'en' : 'ar'); shell(); };
@@ -70,6 +71,7 @@ function shell() {
   $('#out').onclick = async () => { try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ } session.set(null); ME = null; start(); };
   $('#t-apps').onclick = () => { tab = 'apps'; shell(); };
   $('#t-clinics').onclick = () => { tab = 'clinics'; shell(); };
+  $('#t-help').onclick = () => { tab = 'help'; shell(); };
   $('#t-audit').onclick = () => { tab = 'audit'; shell(); };
   const TABS = ['apps', 'clinics', 'audit'];
   $$('[role=tab]').forEach((b) => { b.onkeydown = (e) => {
@@ -77,7 +79,7 @@ function shell() {
     const d = (e.key === 'ArrowRight') === (document.dir !== 'rtl') ? 1 : -1;
     tab = TABS[(TABS.indexOf(tab) + d + TABS.length) % TABS.length]; shell(); $(`#t-${tab}`).focus();
   }; });
-  if (tab === 'apps') showApps(); else if (tab === 'clinics') showClinics(); else showAudit();
+  if (tab === 'apps') showApps(); else if (tab === 'clinics') showClinics(); else if (tab === 'help') showHelp(); else showAudit();
 }
 
 const facts = (rows) => html`<dl class="facts">${rows.filter(([, v]) => v).map(([k, v, ltr]) => html`<div><dt>${k}</dt><dd ${ltr ? html`dir="ltr"` : ''}>${v}</dd></div>`)}</dl>`;
@@ -165,6 +167,23 @@ async function showClinics() {
     <ul class="staff">${c.staff.map((s) => html`<li><b>${s.display_name}</b> · ${t(`si.${s.role}`)}${s.specialty ? ` · ${s.specialty}` : ''} · <code dir="ltr">${s.email}</code></li>`)}
       ${c.doctors_without_login.map((d) => html`<li><b>${d.name}</b> · ${t('si.doctor')}${d.specialty ? ` · ${d.specialty}` : ''}</li>`)}</ul>
   </article>`)}`.s;
+}
+
+// US-7.3: patients and clinic administrators who cannot use "Forgot password?" ask here. The admin checks who
+// they are, types the reference they read out, and never sees their password or link.
+async function showHelp() {
+  const main = $('#main');
+  let list;
+  try { list = await api('GET', '/api/admin/resets'); } catch (e) { return showError(main, e); }
+  main.innerHTML = html`<p class="muted">${t('help.admin.lead')}</p>
+    ${list.length ? html`<ul class="cards" style="margin-top:1rem">${list.map((r) => html`<li class="card row" style="gap:.6rem"><div style="flex:1"><b>${r.display_name}</b>
+      <div class="small muted"><span dir="ltr">${r.email}</span> · ${r.is_clinic_admin ? t('staff.admin') : t('si.patient')} · ${t('help.asked', { when: r.requested_local })}</div></div>
+      <button type="button" class="btn small primary" data-help="${r.reset_id}">${t('help.authorise')}<span class="sr-only"> — ${r.display_name}</span></button></li>`)}</ul>`
+    : html`<div class="card empty" style="margin-top:1rem">${t('help.none')}</div>`}`.s;
+  $$('[data-help]').forEach((b) => { b.onclick = () => {
+    const r = list.find((x) => x.reset_id === Number(b.dataset.help));
+    authoriseResetDialog(r, `/api/admin/resets/${r.reset_id}/approve`, showHelp);
+  }; });
 }
 
 // US-7.6: who changed what, and when. Append-only; the platform admin reads it, nobody can edit it.

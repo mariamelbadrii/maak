@@ -84,6 +84,43 @@ async function submit(ev) {
   }
 }
 
+// US-7.3: I cannot use my email. The person gets a reference to read out to the right administrator; the
+// token stays in this page. Once the administrator types the reference, this page offers the reset link.
+function escalateDialog(email) {
+  let timer = null;
+  const dlg = openDialog({
+    title: t('esc.h'),
+    body: html`<form id="es" class="stack" novalidate>
+      <p>${t('esc.lead')}</p>
+      <div class="field"><label for="es-e">${t('email')}</label><input id="es-e" name="email" type="email" dir="ltr" autocomplete="username" required value="${email || ''}"></div>
+      <div id="es-out" aria-live="polite"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('close')}</button><button type="submit" form="es" class="btn primary" id="es-go">${t('esc.send')}</button>`,
+    onClose: () => clearInterval(timer),
+  });
+  $('#es', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const out = $('#es-out', dlg);
+    try {
+      const r = await api('POST', '/api/auth/escalate', { email: $('#es-e', dlg).value });
+      $('#es-go', dlg).hidden = true;
+      out.innerHTML = html`<p style="margin-top:.6rem">${t('esc.ref')}</p>
+        <p class="ref-code" id="es-ref" dir="ltr" tabindex="-1" aria-label="${r.reference.split('').join(' ')}">${r.reference}</p>
+        <p class="small">${t('esc.who')}</p>
+        <p class="small muted" id="es-state">${t('esc.wait')}</p>`.s;
+      $('#es-ref', dlg).focus();
+      timer = setInterval(async () => {
+        const st = await api('POST', '/api/auth/escalate/status', { token: r.token }).catch(() => null);
+        if (!st || st.status === 'waiting') return;
+        clearInterval(timer);
+        $('#es-state', dlg).innerHTML = st.status === 'approved'
+          ? html`${msg('ok', t('esc.ok'))}<a class="btn primary" id="es-set" href="/signin/reset.html#token=${r.token}">${t('esc.set')}</a>`.s
+          : msg('error', t('esc.expired')).s;
+        const a = $('#es-set', dlg); if (a) a.focus();
+      }, 3000);
+    } catch (e) { showError(out, e); }
+  };
+}
+
 // US-7.1: reset by email, without the front desk. There is no mail server in this demo, so the
 // one-time link is shown here, labelled plainly; in production it is emailed and never shown.
 function forgotDialog() {
@@ -103,7 +140,9 @@ function forgotDialog() {
       out.innerHTML = html`${msg('ok', t('rs.sent', { n: r.minutes }))}
         ${r.demo_link ? html`<div class="msg warn" role="note" style="margin-top:.7rem">${icon.info}<div><b>${t('rs.demo.h')}</b><br>${t('rs.demo')}<br>
           <a href="${r.demo_link}">${t('rs.open')}</a></div></div>` : ''}
-        <p class="small muted" style="margin-top:.5rem">${t('pw.forgot.staff')}</p>`.s;
+        <p class="small muted" style="margin-top:.5rem">${t('pw.forgot.staff')}</p>
+        <button type="button" class="btn small" id="fg-esc">${t('esc.btn')}</button>`.s;
+      $('#fg-esc', dlg).onclick = () => { const e = $('#fg-e', dlg).value; dlg.close(); escalateDialog(e); };
       $('#fg-go', dlg).hidden = true;
       const a = $('a', out); if (a) a.focus();
     } catch (e) { showError(out, e); }

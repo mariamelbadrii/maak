@@ -364,72 +364,162 @@ test('consent 6: revoking a scoped grant leaves the clinic only what it wrote it
   assert.equal(sql.clinic_order + sql.order_result + sql.prescription + sql.profile + sql.allergy, 0, 'SQL: nothing from Nile');
 });
 
-// ---------------------------------------------------------------- a patient's account is not part of the share
-// Reported from a review of Figure 2.8: a clinic with results-only consent reset the patient's password and
-// got it back in plaintext. Seeing a patient is not owning their account.
-test('account: a clinic holding consent (narrow or full) cannot issue or reset the patient’s login; the home desk can', async () => {
+// ---------------------------------------------------------------- every account resets its own password
+// The instructor's rule: the doctor's password is reset by the doctor, the front desk's by the front desk, the
+// patient's by the patient, and any of them can go back to an administrator. Nobody resets anybody else's.
+// Found by review of Figure 2.8: a clinic with results-only consent got a patient's new password in plaintext.
+const RANA = 'rana.consent@patient.example', AMR = 'dr.amr@rawda-hospital.example', KARIM = 'dr.karim@nile-clinic.example', ADMIN = 'admin@maak.example';
+const hashOf = async (email) => (await db.get('SELECT password_hash FROM user_account WHERE email = @e', { e: email })).password_hash;
+function refusedCleanly(r, status, why) {
+  assert.equal(r.status, status, `${why}: ${r.text}`);
+  assert.ok(!/"password"/.test(r.text), `${why}: no password in a refused response`);
+  assert.ok(!/token=|"token"/.test(r.text), `${why}: no reset link in a refused response`);
+  assert.ok(!r.text.includes(RANA), `${why}: no email in a refused response`);
+}
+
+test('password 1 + 2: no clinic, not even the home clinic, resets a patient’s password', async () => {
   const c = await consentPatient();
-  const RANA = 'rana.consent@patient.example', AMR = 'dr.amr@rawda-hospital.example', RAWDA_DESK = 'reception@rawda-hospital.example';
-  const amr = await login(AMR), samar = await login(SAMAR);
-  const refusedCleanly = (r, why) => {
-    assert.equal(r.status, 403, `${why}: ${r.text}`);
-    assert.ok(!/"password"/.test(r.text), `${why}: no password in a refused response`);
-    assert.ok(!r.text.includes(RANA), `${why}: no email in a refused response`);
-  };
-  const passwordStill = async (pw) => assert.equal((await call('POST', '/api/auth/login', { body: { email: RANA, password: pw } })).status, 200, 'the patient’s password is untouched');
-  const original = (await db.get('SELECT password_hash FROM user_account WHERE email = @e', { e: RANA })).password_hash;
+  const amr = await login(AMR), samar = await login(SAMAR), nadia = await login(NADIA);
+  const before = await hashOf(RANA);
 
-  // 1. Rawda holds results-only consent. Its doctor (Rawda's clinic administrator) and its front desk are refused.
+  // 1. Rawda holds results-only consent: refused, before and after it writes a consultation of its own.
   await db.run('DELETE FROM code_attempt');
-  const code1 = (await call('POST', '/api/me/codes', { token: c.pt })).body.code;
-  const rq1 = await call('POST', '/api/clinic/access-requests', { token: amr, body: { code: code1 } });
-  assert.equal((await call('POST', `/api/me/requests/${rq1.body.request_id}`, { token: c.pt, body: { approve: true, categories: ['results'] } })).status, 200);
+  const code = (await call('POST', '/api/me/codes', { token: c.pt })).body.code;
+  const rq = await call('POST', '/api/clinic/access-requests', { token: amr, body: { code } });
+  assert.equal((await call('POST', `/api/me/requests/${rq.body.request_id}`, { token: c.pt, body: { approve: true, categories: ['results'] } })).status, 200);
   const r1 = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: amr, body: {} });
-  refusedCleanly(r1, 'results-only consent');
+  refusedCleanly(r1, 403, 'results-only consent');
   assert.equal(r1.body.code, 'not_home_clinic');
-  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login(RAWDA_DESK), body: { email: 'attacker@example.com' } }), 'results-only consent, front desk, new email');
-  // Even after Rawda builds its own relationship (a consultation), it is still not the home clinic.
   assert.equal((await call('POST', `/api/clinic/patients/${c.pid}/visits`, { token: amr, body: { diagnosis: 'x', shareable_summary: 'y', finalise: true } })).status, 201);
-  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: amr, body: {} }), 'results-only consent plus its own visit');
-  // And not by hand-written SQL either.
-  await db.as(await uidOf(AMR), async (t) =>
-    assert.equal((await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r', { p: c.pid, e: 'attacker@example.com', h: 'x', n: 'x' })).r, 'forbidden'));
-
-  // 2. Shams holds FULL consent. A wide grant is still not account control.
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: amr, body: { email: 'attacker@example.com' } }), 403, 'results-only consent plus its own visit');
+  // A wide grant is no better.
   const rid = await shamsAsks(c);
   assert.equal((await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: true, categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } })).status, 200);
-  const r2 = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: samar, body: {} });
-  refusedCleanly(r2, 'full consent, front desk');
-  assert.equal(r2.body.code, 'not_home_clinic');
-  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login(HESHAM), body: {} }), 'full consent, clinic administrator');
-  // Nor the longer road: change the email, then use self-service recovery.
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: samar, body: {} }), 403, 'full consent');
+
+  // 2. The home clinic: its doctor is refused (403), and so are its front desk and its administrator, because
+  // the patient already has a login (409). Nobody resets another account's password.
+  const k = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login(KARIM), body: {} });
+  refusedCleanly(k, 403, 'home-clinic doctor');
+  const desk = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: nadia, body: {} });
+  refusedCleanly(desk, 409, 'home-clinic front desk, patient has a login');
+  assert.equal(desk.body.code, 'has_login');
+  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login(MONA), body: {} }), 409, 'home-clinic administrator');
+  await db.as(await uidOf(NADIA), async (t) =>
+    assert.equal((await t.get('SELECT maak_issue_patient_login(@p, @e, @h, @n) AS r', { p: c.pid, e: RANA, h: 'x', n: 'x' })).r, 'has_login', 'and not by SQL'));
+  assert.equal(await hashOf(RANA), before, 'the patient’s password is untouched');
+  const page = (await call('GET', `/api/clinic/patients/${c.pid}`, { token: nadia })).body;
+  assert.equal(page.has_login, true, 'the record says the patient has a login, so no reset control is offered');
+
+  // Contact details: only the home clinic edits them, so a visiting clinic cannot redirect recovery either.
   for (const [who, tok] of [['Rawda', amr], ['Shams', samar]]) {
-    const e = await call('PATCH', `/api/clinic/patients/${c.pid}`, { token: tok, body: { email: 'attacker@example.com', phone: '0100 666 6666' } });
-    assert.equal(e.status, 403, `${who} cannot change contact details: ${e.text}`);
+    assert.equal((await call('PATCH', `/api/clinic/patients/${c.pid}`, { token: tok, body: { email: 'attacker@example.com' } })).status, 403, who);
   }
-  const row = await db.get('SELECT email, phone FROM patient WHERE patient_id = @p', { p: c.pid });
-  assert.equal(row.email, RANA);
-  assert.equal(row.phone, '0100 000 7788');
-  assert.equal((await db.get('SELECT password_hash FROM user_account WHERE email = @e', { e: RANA })).password_hash, original, 'nothing was reset');
-  assert.equal((await call('GET', `/api/clinic/patients/${c.pid}`, { token: samar })).body.may_issue_login, false, 'the control is not offered');
+  assert.equal((await db.get('SELECT email FROM patient WHERE patient_id = @p', { p: c.pid })).email, RANA);
 
-  // 3. The home clinic's front desk still can (registration and genuine recovery keep working).
+  // Staff too: a clinic administrator no longer sets a colleague's password.
+  const nadiaBefore = await hashOf(NADIA);
+  const s = await call('POST', `/api/clinic/staff/${await uidOf(NADIA)}/password`, { token: await login(MONA) });
+  assert.equal(s.status, 403);
+  assert.equal(s.body.code, 'own_password');
+  assert.ok(!/"password"/.test(s.text));
+  assert.equal(await hashOf(NADIA), nadiaBefore);
+  const nadiaId = await uidOf(NADIA);
+  await db.as(await uidOf(MONA), async (t) => assert.equal((await t.get('SELECT maak_reset_staff_password(@u, @h) AS r', { u: nadiaId, h: 'x' })).r, 'forbidden'));
+  for (const kk of [2, 3]) await call('POST', `/api/me/access/${kk}/revoke`, { token: c.pt });
+});
+
+test('password 3: the home front desk creates a FIRST login, and only a first one', async () => {
   const nadia = await login(NADIA);
-  assert.equal((await call('GET', `/api/clinic/patients/${c.pid}`, { token: nadia })).body.may_issue_login, true);
-  const ok = await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: nadia, body: {} });
-  assert.equal(ok.status, 200, ok.text);
-  assert.equal(ok.body.email, RANA);
-  assert.equal((await call('POST', '/api/auth/login', { body: { email: RANA, password: ok.body.password } })).status, 200);
-  // A home-clinic doctor who is not the clinic administrator does not issue logins.
-  assert.equal((await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: await login('dr.karim@nile-clinic.example'), body: {} })).body.code, 'not_desk');
-  assert.equal((await call('PATCH', `/api/clinic/patients/${c.pid}`, { token: nadia, body: { phone: '0100 000 7789' } })).status, 200, 'the home desk edits details');
+  const reg = await call('POST', '/api/clinic/patients', { token: nadia, body: { name: 'Omar Firstlogin', phone: '0100 000 4455', sex: 'M', date_of_birth: '1995-07-07' } });
+  assert.equal(reg.status, 201, reg.text);
+  const pid = reg.body.patient.patient_id;
+  assert.equal(reg.body.login, null, 'no email, no login yet');
+  assert.equal((await call('GET', `/api/clinic/patients/${pid}`, { token: nadia })).body.has_login, false);
+  assert.equal((await call('POST', `/api/clinic/patients/${pid}/login`, { token: await login(KARIM), body: { email: 'omar.first@patient.example' } })).status, 403, 'a home-clinic doctor does not issue logins');
+  const first = await call('POST', `/api/clinic/patients/${pid}/login`, { token: nadia, body: { email: 'omar.first@patient.example' } });
+  assert.equal(first.status, 200, first.text);
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: 'omar.first@patient.example', password: first.body.password } })).status, 200);
+  const again = await call('POST', `/api/clinic/patients/${pid}/login`, { token: nadia, body: { email: 'omar.first@patient.example' } });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.code, 'has_login');
+  assert.ok(!/"password"/.test(again.text), 'a second call returns no password');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: 'omar.first@patient.example', password: first.body.password } })).status, 200, 'the first password still works');
+});
 
-  // The patient revokes the home clinic: it no longer issues their login either.
-  assert.ok((await call('POST', '/api/me/access/1/revoke', { token: c.pt })).body.revoked >= 1);
-  refusedCleanly(await call('POST', `/api/clinic/patients/${c.pid}/login`, { token: nadia, body: {} }), 'revoked home clinic');
-  await passwordStill(ok.body.password);
-  consent.pt = await login(RANA, ok.body.password);
-  for (const k of [2, 3]) await call('POST', `/api/me/access/${k}/revoke`, { token: consent.pt });
+test('password 4: the patient resets their own password: single use, expires, every other session ends', async () => {
+  const c = await consentPatient();
+  const other = await login(RANA, (await (async () => { // a known password first, through the same flow
+    const f = await call('POST', '/api/auth/forgot', { body: { email: RANA } });
+    await call('POST', '/api/auth/reset', { body: { token: f.body.demo_link.split('#token=')[1], password: 'Rana#First2026' } });
+    return 'Rana#First2026';
+  })()));
+  const f = await call('POST', '/api/auth/forgot', { body: { email: RANA } });
+  assert.equal(f.status, 200);
+  const token = f.body.demo_link.split('#token=')[1];
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token, password: 'Rana#New2026' } })).status, 200);
+  assert.equal((await call('GET', '/api/auth/me', { token: other })).status, 401, 'every other session ends');
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token, password: 'Rana#Again2026' } })).body.code, 'bad_token', 'single use');
+  const f2 = await call('POST', '/api/auth/forgot', { body: { email: RANA } });
+  const t2 = f2.body.demo_link.split('#token=')[1];
+  await db.run(`UPDATE password_reset SET expires_at = now() - interval '1 minute' WHERE user_id = (SELECT user_id FROM user_account WHERE email = @e) AND used_at IS NULL`, { e: RANA });
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token: t2, password: 'Rana#Late2026' } })).body.code, 'bad_token', 'expired');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: RANA, password: 'Rana#New2026' } })).status, 200);
+  c.pt = await login(RANA, 'Rana#New2026');
+});
+
+test('password 5: an administrator authorises a reset; the token goes to the account holder and no password to anyone', async () => {
+  const c = await consentPatient();
+  const admin = (await call('POST', '/api/auth/login', { body: { email: ADMIN, password: PASSWORD, role: 'admin' } })).body.token;
+  const mona = await login(MONA), hesham = await login(HESHAM);
+
+  // A patient who cannot use their email asks. The token stays with them and does nothing yet.
+  const esc = await call('POST', '/api/auth/escalate', { body: { email: RANA } });
+  assert.equal(esc.status, 200, esc.text);
+  assert.match(esc.body.reference, /^[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}$/);
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token: esc.body.token, password: 'Rana#Early2026' } })).body.code, 'awaiting_approval');
+  assert.equal((await call('POST', '/api/auth/escalate/status', { body: { token: esc.body.token } })).body.status, 'waiting');
+  // Patients go to the platform administrator, not to a clinic administrator.
+  assert.ok(!(await call('GET', '/api/clinic/resets', { token: mona })).body.some((r) => r.email === RANA));
+  const list = await call('GET', '/api/admin/resets', { token: admin });
+  const mine = list.body.find((r) => r.email === RANA);
+  assert.ok(mine, 'the platform administrator sees the request');
+  assert.ok(!list.text.includes(esc.body.token) && !list.text.includes(esc.body.reference) && !/token|reference|hash/.test(list.text), 'the list holds no token or reference');
+  assert.equal((await call('POST', `/api/clinic/resets/${mine.reset_id}/approve`, { token: mona, body: { reference: esc.body.reference } })).status, 404, 'a clinic administrator cannot approve a patient');
+  assert.equal((await call('POST', `/api/admin/resets/${mine.reset_id}/approve`, { token: admin, body: { reference: 'AAA-AAA' } })).body.code, 'bad_reference', 'the approver must have the person’s reference');
+  const ok = await call('POST', `/api/admin/resets/${mine.reset_id}/approve`, { token: admin, body: { reference: esc.body.reference.toLowerCase().replace('-', ' ') } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.ok(!/password|token/i.test(ok.text), 'the approval response carries no password and no link');
+  assert.equal((await call('POST', '/api/auth/escalate/status', { body: { token: esc.body.token } })).body.status, 'approved');
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token: esc.body.token, password: 'Rana#Help2026' } })).status, 200, 'the account holder sets it');
+  assert.equal((await call('POST', '/api/auth/login', { body: { email: RANA, password: 'Rana#Help2026' } })).status, 200);
+  assert.equal((await call('POST', '/api/auth/escalate/status', { body: { token: esc.body.token } })).body.status, 'expired', 'used once');
+  c.pt = await login(RANA, 'Rana#Help2026');
+
+  // A doctor goes to their own clinic's administrator; another clinic's administrator and the platform cannot.
+  const ke = (await call('POST', '/api/auth/escalate', { body: { email: KARIM } })).body;
+  const kr = (await call('GET', '/api/clinic/resets', { token: mona })).body.find((r) => r.email === KARIM);
+  assert.ok(kr, 'Nile’s administrator sees Dr Karim');
+  assert.ok(!(await call('GET', '/api/admin/resets', { token: admin })).body.some((r) => r.email === KARIM), 'not the platform');
+  assert.ok(!(await call('GET', '/api/clinic/resets', { token: hesham })).body.some((r) => r.email === KARIM), 'not Shams');
+  assert.equal((await call('POST', `/api/clinic/resets/${kr.reset_id}/approve`, { token: hesham, body: { reference: ke.reference } })).status, 404);
+  assert.equal((await call('POST', `/api/clinic/resets/${kr.reset_id}/approve`, { token: await login(NADIA), body: { reference: ke.reference } })).status, 403, 'the front desk does not approve');
+  const ka = await call('POST', `/api/clinic/resets/${kr.reset_id}/approve`, { token: mona, body: { reference: ke.reference } });
+  assert.equal(ka.status, 200, ka.text);
+  assert.ok(!/password|token/i.test(ka.text));
+  assert.equal((await call('POST', '/api/auth/reset', { body: { token: ke.token, password: PASSWORD } })).status, 200);
+
+  // A clinic administrator goes to the platform, never approves their own.
+  const me = (await call('POST', '/api/auth/escalate', { body: { email: MONA } })).body;
+  assert.ok(!(await call('GET', '/api/clinic/resets', { token: await login(MONA) })).body.some((r) => r.email === MONA));
+  assert.ok((await call('GET', '/api/admin/resets', { token: admin })).body.some((r) => r.email === MONA));
+  assert.ok(me.reference);
+  // An unknown email gets the same kind of answer, and nobody ever sees it.
+  const ghost = await call('POST', '/api/auth/escalate', { body: { email: 'nobody@example.com' } });
+  assert.equal(ghost.status, 200);
+  assert.ok(ghost.body.reference && ghost.body.token);
+  assert.ok(!(await call('GET', '/api/admin/resets', { token: admin })).text.includes('nobody@example.com'));
+  await db.run('DELETE FROM password_reset WHERE via_admin AND used_at IS NULL');
 });
 
 test('direct database checks: Row Level Security holds even for hand-written SQL', async () => {

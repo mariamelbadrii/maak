@@ -135,6 +135,22 @@ export function openDialog({ title, body, foot, wide = false, onClose }) {
   if (first) first.focus();
   return dlg;
 }
+// US-7.3: authorise someone's password reset. The approver types the reference the person reads out from
+// their own screen; the response carries no password and no link, which stay with the account holder.
+export function authoriseResetDialog(r, url, done) {
+  const dlg = openDialog({
+    title: t('help.authorise.h', { name: r.display_name }),
+    body: html`<form id="hf" class="stack" novalidate><p>${t('help.authorise.lead', { name: r.display_name })}</p>
+      <div class="field"><label for="hf-ref">${t('help.ref')}</label><input id="hf-ref" name="reference" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false" required placeholder="ABC-234"></div>
+      <div id="hf-err" aria-live="polite"></div></form>`,
+    foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="submit" form="hf" class="btn primary">${icon.check}${t('help.authorise')}</button>`,
+  });
+  $('#hf', dlg).onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await api('POST', url, { reference: $('#hf-ref', dlg).value }); dlg.close(); toast(t('help.done', { name: r.display_name })); done(); }
+    catch (e) { $('#hf-ref', dlg).setAttribute('aria-invalid', 'true'); showError($('#hf-err', dlg), e); }
+  };
+}
 export function confirmDialog({ title, text, ok, danger = false }) {
   return new Promise((resolve) => {
     let answer = false;

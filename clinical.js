@@ -449,12 +449,23 @@ module.exports = function register(ctx) {
     return created({ login: { email, password, role: b.role, name } });
   });
 
-  route('post', '/api/clinic/staff/:id/password', STAFF_ROLES, 'Clinic administrator: give a colleague a new password (shown once; their sessions end).', async (req, t) => {
-    const password = auth.newPassword();
-    const r = (await t.get('SELECT maak_reset_staff_password(@u, @h) AS r', { u: id(req.params.id), h: auth.hashPassword(password) })).r;
-    if (r === 'forbidden') throw new HttpError(403, 'Only the clinic’s administrator can do this, and not for their own login', { code: 'clinic_admin', ar: 'لمسؤول العيادة فقط، وليس لحسابه هو' });
-    if (r !== 'ok') throw notFound('Colleague not found', 'الزميل غير موجود');
-    return { password };
+  // Nobody resets another account's password (the instructor's rule). This route used to let the clinic
+  // administrator give a colleague a new password and read it; it now only says so.
+  route('post', '/api/clinic/staff/:id/password', STAFF_ROLES, 'Retired: nobody resets another account’s password. Colleagues use “Forgot password?”; if they cannot, they ask the clinic administrator to authorise it (see /api/clinic/resets).', async () => {
+    throw new HttpError(403, 'Nobody resets another account’s password. Your colleague uses “Forgot password?” on the sign-in page, or asks you to authorise a reset.',
+      { code: 'own_password', ar: 'لا يعيد أحد ضبط كلمة مرور حساب آخر. يستخدم زميلك "نسيت كلمة المرور؟" في صفحة الدخول، أو يطلب منك اعتماد إعادة الضبط.' });
+  });
+
+  // Help requests from this clinic's doctors and front desk who cannot use self-service. The administrator
+  // authorises by typing the reference the colleague reads out; the token stays in the colleague's browser.
+  route('get', '/api/clinic/resets', STAFF_ROLES, 'Clinic administrator: colleagues asking for a password reset they cannot do themselves (name and time; never a token).', async (req, t) =>
+    t.all(`SELECT reset_id, display_name, email, role, ${tsLocal('requested_at')} AS requested_local FROM maak_clinic_resets()`));
+  route('post', '/api/clinic/resets/:id/approve', STAFF_ROLES, 'Clinic administrator: authorise a colleague’s reset with the reference they read out: {reference}. Returns no password and no link.', async (req, t) => {
+    const r = (await t.get('SELECT maak_clinic_approve_reset(@r, @h) AS r', { r: id(req.params.id), h: sha(normRef((req.body || {}).reference)) })).r;
+    if (r === 'forbidden') throw new HttpError(403, 'Only the clinic administrator can authorise this', { code: 'clinic_admin', ar: 'لمسؤول العيادة فقط' });
+    if (r === 'not_found') throw notFound('Request not found', 'الطلب غير موجود');
+    if (r === 'bad_reference') throw bad('That reference does not match. Ask your colleague to read it again from their screen.', 'المرجع غير مطابق. اطلب من زميلك قراءته مجددًا من شاشته.', 'bad_reference');
+    return { ok: true };
   });
 
   // ================================================================ patients find clinics (US-9.3)
@@ -476,7 +487,12 @@ module.exports = function register(ctx) {
   // link is shown on screen ("in production this is emailed"). Only the SHA-256 of the token is stored;
   // it is single-use and expires after 30 minutes. Admin and examiner accounts are never reset this way.
   const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
-  const NEEDS_APPROVAL = process.env.RESET_NEEDS_APPROVAL === '1'; // US-7.3: on hold until the instructor confirms
+  // US-7.3: a person who cannot use self-service asks an administrator. The reference is what they read out;
+  // only its hash is stored, and the approver must type it, so approving proves they spoke to the requester.
+  const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const ESCALATION_MINUTES = 60;
+  const normRef = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const newRef = () => { const b = crypto.randomBytes(6); let r = ''; for (const x of b) r += REF_ALPHABET[x % 32]; return `${r.slice(0, 3)}-${r.slice(3)}`; };
 
   route('post', '/api/auth/forgot', 'public', 'Forgotten password: {email}. Creates a single-use reset link valid 30 minutes. In this demo the link is shown on screen instead of emailed.', async (req, d) => {
     const email = str((req.body || {}).email, 160).toLowerCase();
@@ -491,9 +507,32 @@ module.exports = function register(ctx) {
       await t.run(`INSERT INTO password_reset (user_id, token_hash, expires_at) VALUES (@u, @h, now() + make_interval(mins => @m))`,
         { u: u.user_id, h: sha(token), m: RESET_MINUTES });
       if (demo) out.demo_link = `/signin/reset.html#token=${token}`;
-      out.needs_approval = NEEDS_APPROVAL;
     });
     return out; // the same answer whether or not the email exists (apart from the demo link)
+  });
+
+  route('post', '/api/auth/escalate', 'public',
+    'I cannot use my email: {email}. Returns a reference to read out to the administrator and a token that stays in this browser; the token works only after the administrator types the reference.', async (req, d) => {
+      const email = str((req.body || {}).email, 160).toLowerCase();
+      if (!auth.EMAIL.test(email)) throw bad('Enter your email address', 'أدخل بريدك الإلكتروني');
+      const token = crypto.randomBytes(32).toString('base64url');
+      const reference = newRef();
+      await d.tx(async (t) => {
+        const u = await t.get(`SELECT user_id, role, deactivated_at FROM user_account WHERE email = @e`, { e: email });
+        if (!u || ['admin', 'examiner'].includes(u.role) || u.deactivated_at) return;
+        const recent = (await t.get(`SELECT count(*)::int AS n FROM password_reset WHERE user_id = @u AND requested_at > now() - interval '1 hour'`, { u: u.user_id })).n;
+        if (recent >= 5) return;
+        await t.run(`INSERT INTO password_reset (user_id, token_hash, expires_at, via_admin, reference_hash)
+                     VALUES (@u, @h, now() + make_interval(mins => @m), true, @rh)`, { u: u.user_id, h: sha(token), m: ESCALATION_MINUTES, rh: sha(normRef(reference)) });
+      });
+      // The same answer whether or not the account exists: an unknown email simply never gets approved.
+      return { reference, token, minutes: ESCALATION_MINUTES };
+    });
+  route('post', '/api/auth/escalate/status', 'public', 'Has an administrator authorised my request? {token}. Answers waiting, approved or expired; never who or what account.', async (req, d) => {
+    const r = await d.get('SELECT approved_at, used_at, expires_at FROM password_reset WHERE token_hash = @h AND via_admin', { h: sha(String((req.body || {}).token || '')) });
+    if (r && r.approved_at && !r.used_at && new Date(r.expires_at) > new Date()) return { status: 'approved' };
+    if (r && (r.used_at || new Date(r.expires_at) <= new Date())) return { status: 'expired' };
+    return { status: 'waiting' };
   });
 
   route('post', '/api/auth/reset', 'public', 'Set a new password with a reset token: {token, password}. Single use; every session of the account ends.', async (req, d) => {
@@ -505,7 +544,7 @@ module.exports = function register(ctx) {
       if (!r || r.used_at || new Date(r.expires_at) < new Date()) {
         throw new HttpError(400, 'This reset link has expired or was already used. Ask for a new one.', { code: 'bad_token', ar: 'انتهت صلاحية رابط إعادة التعيين أو استُخدم من قبل. اطلب رابطًا جديدًا.' });
       }
-      if (NEEDS_APPROVAL && !r.approved_at) throw new HttpError(409, 'An administrator has not approved this reset yet', { code: 'awaiting_approval', ar: 'لم يوافق المسؤول على إعادة التعيين بعد' });
+      if (r.via_admin && !r.approved_at) throw new HttpError(409, 'An administrator has not authorised this reset yet', { code: 'awaiting_approval', ar: 'لم يعتمد المسؤول إعادة الضبط بعد' });
       await t.run('UPDATE password_reset SET used_at = now() WHERE reset_id = @r', { r: r.reset_id });
       await t.run('UPDATE password_reset SET used_at = now() WHERE user_id = @u AND used_at IS NULL', { u: r.user_id }); // older links die too
       await t.run('UPDATE user_account SET password_hash = @h WHERE user_id = @u', { h: auth.hashPassword(pw), u: r.user_id });
@@ -514,13 +553,20 @@ module.exports = function register(ctx) {
     });
   });
 
-  // US-7.3 (on hold): the routes exist; nothing in the interface uses them until the flag is turned on.
-  route('get', '/api/admin/resets', 'admin', 'Password resets waiting for approval (only used when RESET_NEEDS_APPROVAL=1; on hold).', async (req, t) =>
-    t.all(`SELECT r.reset_id, u.email, u.role, ${tsLocal('r.requested_at')} AS requested_local, r.approved_at IS NOT NULL AS approved
-           FROM password_reset r JOIN user_account u ON u.user_id = r.user_id WHERE r.used_at IS NULL AND r.expires_at > now() ORDER BY r.requested_at DESC`));
-  route('post', '/api/admin/resets/:id/approve', 'admin', 'Approve a password reset (only used when RESET_NEEDS_APPROVAL=1; on hold).', async (req, t) => {
-    const r = await t.run('UPDATE password_reset SET approved_at = now(), approved_by = @u WHERE reset_id = @r AND used_at IS NULL', { r: id(req.params.id), u: req.user.user_id });
-    if (!r.changes) throw notFound('Reset not found', 'الطلب غير موجود');
+  // US-7.3: patients and clinic administrators escalate to the platform administrator.
+  const PLATFORM_PENDING = `FROM password_reset r JOIN user_account u ON u.user_id = r.user_id
+    WHERE r.via_admin AND r.approved_at IS NULL AND r.used_at IS NULL AND r.expires_at > now() AND u.deactivated_at IS NULL
+      AND (u.role = 'patient' OR u.is_clinic_admin)`;
+  route('get', '/api/admin/resets', 'admin', 'Patients and clinic administrators asking for a reset they cannot do themselves (name and time; never a token).', async (req, t) =>
+    t.all(`SELECT r.reset_id, u.display_name, u.email, u.role, u.is_clinic_admin, ${tsLocal('r.requested_at')} AS requested_local ${PLATFORM_PENDING} ORDER BY r.requested_at`));
+  route('post', '/api/admin/resets/:id/approve', 'admin', 'Authorise a reset with the reference the person reads out: {reference}. Returns no password and no link.', async (req, t) => {
+    const r = await t.get(`SELECT r.reset_id, r.reference_hash ${PLATFORM_PENDING} AND r.reset_id = @r`, { r: id(req.params.id) });
+    if (!r) throw notFound('Request not found', 'الطلب غير موجود');
+    if (r.reference_hash !== sha(normRef((req.body || {}).reference))) {
+      throw bad('That reference does not match. Ask the person to read it again from their screen.', 'المرجع غير مطابق. اطلب من الشخص قراءته مجددًا من شاشته.', 'bad_reference');
+    }
+    await t.run('UPDATE password_reset SET approved_at = now(), approved_by = @u WHERE reset_id = @r', { r: r.reset_id, u: req.user.user_id });
+    return { ok: true };
   });
 
   route('get', '/api/admin/audit', 'admin', 'The audit trail: the latest 200 changes to clinical and account data (who, what table, which row, when). Append-only.', async (req, t) =>
