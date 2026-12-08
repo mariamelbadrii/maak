@@ -31,6 +31,7 @@ const ROUTES = ['Oral', 'Sublingual', 'Inhaled', 'Topical', 'Eye drops', 'Ear dr
 const FU_STATUSES = ['open', 'no_answer', 'reached', 'declined', 'rebooked'];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_MINUTES = 10;
+const SHARE_CATEGORIES = ['visits', 'prescriptions', 'orders', 'results', 'profile'];  // what a patient can share with a clinic
 const REPO_URL = 'https://github.com/mariamelbadrii/maak';
 
 class HttpError extends Error {
@@ -225,7 +226,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   }
 
   // Visits as the current user may see them. RLS removes what they may not see.
-  async function visitsFor(t, where, params) {
+  async function visitsFor(t, where, params, shellsFor = null) {
     const visits = await t.all(`
       SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
              d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
@@ -235,6 +236,21 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       LEFT JOIN visit_clinical vc ON vc.visit_id = v.visit_id
       LEFT JOIN visit_private_note pn ON pn.visit_id = v.visit_id
       WHERE ${where} ORDER BY v.visit_date DESC, v.visit_id DESC`, params);
+    // A clinic shared prescriptions, orders or results but not consultations: each item still says which
+    // consultation it came from (date, clinic, doctor). The summary stays withheld.
+    let shells = [];
+    if (shellsFor) {
+      const seen = new Set(visits.map((v) => v.visit_id));
+      shells = (await t.all(`
+        SELECT x.visit_id, @p::int AS patient_id, x.clinic_id, x.doctor_id, x.visit_date, 'final' AS status, NULL AS shareable_summary,
+               c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
+               d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
+               false AS has_clinical, true AS summary_withheld
+        FROM maak_shared_visit_context(@p) x JOIN clinic c ON c.clinic_id = x.clinic_id JOIN doctor d ON d.doctor_id = x.doctor_id
+        LEFT JOIN specialty sp ON sp.specialty_id = d.specialty_id`, { p: shellsFor })).filter((v) => !seen.has(v.visit_id));
+      visits.push(...shells);
+      visits.sort((a, b) => (b.visit_date || '').localeCompare(a.visit_date || '') || b.visit_id - a.visit_id);
+    }
     if (!visits.length) return visits;
     const ids = { ids: `{${visits.map((v) => v.visit_id).join(',')}}` };
     const rx = await t.all(`SELECT * FROM prescription WHERE visit_id = ANY(@ids::int[]) ORDER BY prescription_id`, ids);
@@ -258,7 +274,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       v.vitals = vitals.find((x) => x.visit_id === v.visit_id) || null;
       v.referrals = refs.filter((r) => r.visit_id === v.visit_id);
     }
-    return visits;
+    // A shell with nothing the clinic may see is not shown at all.
+    return shells.length ? visits.filter((v) => !v.summary_withheld || v.prescriptions.length || v.orders.length) : visits;
   }
 
   // ================================================================ PUBLIC
@@ -592,12 +609,13 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       const p = await patientOr403(t, req.params.id);
       const c = req.user.clinic_id;
       const rel = await t.get(`SELECT maak_knows(@p) AS knows, maak_granted(@p) AS granted,
-                                 (SELECT ${tsLocal('granted_at')} FROM access_grant WHERE patient_id = @p AND clinic_id = @c AND revoked_at IS NULL) AS since`,
-      { p: p.patient_id, c });
+                                 (SELECT ${tsLocal('granted_at')} FROM access_grant WHERE patient_id = @p AND clinic_id = @c AND revoked_at IS NULL) AS since,
+                                 ARRAY(SELECT x FROM unnest(@cats::text[]) WITH ORDINALITY AS u(x, n) WHERE maak_granted(@p, x) ORDER BY n) AS scope`,
+      { p: p.patient_id, c, cats: `{${SHARE_CATEGORIES.join(',')}}` });
       const hc = await t.get('SELECT name, name_ar FROM clinic WHERE clinic_id = @h', { h: p.home_clinic_id });
       p.home_clinic_name = hc?.name; p.home_clinic_name_ar = hc?.name_ar;
       const profile = await profileFor(t, p.patient_id);
-      const visits = req.user.role === 'doctor' ? await visitsFor(t, 'v.patient_id = @p', { p: p.patient_id }) : null;
+      const visits = req.user.role === 'doctor' ? await visitsFor(t, 'v.patient_id = @p', { p: p.patient_id }, p.patient_id) : null;
       if (visits) for (const v of visits) v.shared = v.clinic_id !== c;
       const appointments = await t.all(`
         SELECT a.*, d.name AS doctor_name, d.name_ar AS doctor_name_ar FROM appointment a JOIN doctor d ON d.doctor_id = a.doctor_id
@@ -609,7 +627,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
         await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, action) VALUES (@p, @c, @u, @a)`,
           { p: p.patient_id, c, u: req.user.user_id, a: !rel.knows && rel.granted ? 'viewed_shared_history' : 'opened_record' });
       }
-      return { patient: p, profile: profile || null, access: { own: rel.knows, via_grant: rel.granted, since: rel.since }, visits, appointments, follow_ups: followUps, has_email: hasLogin };
+      return { patient: p, profile: profile || null, access: { own: rel.knows, via_grant: rel.granted, since: rel.since, scope: rel.granted ? rel.scope : [] }, visits, appointments, follow_ups: followUps, has_email: hasLogin };
     });
 
   route('patch', '/api/clinic/patients/:id', STAFF_ROLES, 'Update demographics of a patient my clinic knows.', async (req, t) => {
@@ -1102,7 +1120,8 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       WHERE r.patient_id = @p AND r.status = 'pending' ORDER BY r.requested_at`, p);
     const clinics = await t.all(`
       SELECT g.grant_id, g.clinic_id, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.area, c.address, c.phone, c.lat, c.lng, ${tsLocal('g.granted_at')} AS granted_at,
-             coalesce((SELECT array_agg(s.category ORDER BY s.category) FROM grant_scope s WHERE s.grant_id = g.grant_id), '{}') AS scope
+             coalesce((SELECT array_agg(s.category ORDER BY s.category) FROM grant_scope s WHERE s.grant_id = g.grant_id), '{}') AS scope,
+             g.scope_mode
       FROM access_grant g JOIN clinic c ON c.clinic_id = g.clinic_id WHERE g.patient_id = @p AND g.revoked_at IS NULL ORDER BY g.granted_at`, p);
     const history = await t.all(`
       SELECT c.name AS clinic_name, c.name_ar AS clinic_name_ar, ${tsLocal('g.granted_at')} AS granted_at, ${tsLocal('g.revoked_at')} AS revoked_at
@@ -1144,12 +1163,20 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
     return { cancelled: r.changes };
   });
 
-  route('post', '/api/me/requests/:id', ['patient'], 'Approve ({approve:true}) or reject a clinic’s request for access.', async (req, t) => {
-    const r = await t.get('SELECT maak_decide_request(@id, @a) AS r', { id: id(req.params.id), a: req.body && req.body.approve === true });
-    if (r.r === 'not_found') throw new HttpError(404, 'Request not found', { ar: 'الطلب غير موجود' });
-    if (r.r === 'already_decided') throw new HttpError(409, 'You already answered this request', { ar: 'لقد أجبت على هذا الطلب من قبل' });
-    return { result: r.r };
-  });
+  route('post', '/api/me/requests/:id', ['patient'],
+    'Approve a clinic’s request for access, naming what it may see ({approve:true, categories:[visits, prescriptions, orders, results, profile]}, at least one), or reject it ({approve:false}).', async (req, t) => {
+      const b = req.body || {};
+      const approve = b.approve === true;
+      const cats = [...new Set((Array.isArray(b.categories) ? b.categories : []).filter((c) => SHARE_CATEGORIES.includes(c)))];
+      if (approve && !cats.length) {
+        throw new HttpError(400, 'Choose at least one thing to share before approving.', { code: 'no_categories', ar: 'اختر شيئًا واحدًا على الأقل للمشاركة قبل الموافقة.' });
+      }
+      const r = await t.get('SELECT maak_decide_request(@id, @a, @c::text[]) AS r', { id: id(req.params.id), a: approve, c: `{${cats.join(',')}}` });
+      if (r.r === 'not_found') throw new HttpError(404, 'Request not found', { ar: 'الطلب غير موجود' });
+      if (r.r === 'already_decided') throw new HttpError(409, 'You already answered this request', { ar: 'لقد أجبت على هذا الطلب من قبل' });
+      if (r.r === 'no_categories') throw new HttpError(400, 'Choose at least one thing to share before approving.', { code: 'no_categories', ar: 'اختر شيئًا واحدًا على الأقل للمشاركة قبل الموافقة.' });
+      return { result: r.r, categories: approve ? SHARE_CATEGORIES.filter((c) => cats.includes(c)) : [] };
+    });
 
   route('post', '/api/me/access/:clinicId/revoke', ['patient'], 'Revoke a clinic’s access. It keeps only the records it wrote itself.', async (req, t) => {
     const r = await t.get('SELECT maak_revoke(@c) AS n', { c: id(req.params.clinicId) });

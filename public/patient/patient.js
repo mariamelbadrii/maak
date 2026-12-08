@@ -342,13 +342,13 @@ async function viewShare() {
       ${a.home && a.home.revoked_at ? html`<p class="card small muted">${icon.lock} ${t('p.home.revoked', { clinic: pick(a.home.clinic_name, a.home.clinic_name_ar), date: fmtStamp(a.home.revoked_at) })}</p>` : ''}
       ${a.clinics.length ? a.clinics.map((c) => html`<article class="card">
         <div class="row"><div style="flex:1"><b>${pick(c.clinic_name, c.clinic_name_ar)}</b><div class="small muted">${place(c) ? `${place(c)} · ` : ''}${t('p.since', { date: fmtStamp(c.granted_at) })}</div>${placeLinks(c, pick(c.clinic_name, c.clinic_name_ar))}
-          <div class="small">${c.scope && c.scope.length ? t('p.scope.part', { list: c.scope.map((x) => t(`scope.${x}`)).join('، ') }) : t('p.scope.all')}</div></div>
+          <div class="small">${grantCats(c).length === SCOPES.length ? t('p.scope.all') : t('p.scope.part', { list: grantCats(c).map((x) => t(`scope.${x}`)).join(t('list.sep')) })}</div></div>
         <button type="button" class="btn danger" data-revoke="${c.clinic_id}" data-name="${pick(c.clinic_name, c.clinic_name_ar)}">${t('p.revoke')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></button></div>
         <details style="margin-top:.6rem"><summary class="btn small">${t('p.scope.h')}<span class="sr-only"> — ${pick(c.clinic_name, c.clinic_name_ar)}</span></summary>
           <form class="stack scope-f" data-grant="${c.grant_id}" style="margin-top:.6rem">
             <fieldset><legend>${t('p.scope.lead')}</legend>
-            ${SCOPES.map((x) => html`<label class="check"><input type="checkbox" name="cat" value="${x}" ${x === 'visits' ? raw('checked disabled') : (!c.scope || !c.scope.length || c.scope.includes(x)) ? raw('checked') : ''}> ${t(`scope.${x}`)}</label>`)}
-            </fieldset><p class="small muted">${t('p.scope.note')}</p>
+            ${SCOPES.map((x) => html`<label class="check"><input type="checkbox" name="cat" value="${x}" ${grantCats(c).includes(x) ? raw('checked') : ''}> ${t(`scope.${x}`)}</label>`)}
+            </fieldset><p class="small muted">${t('p.scope.note')}</p><div class="scope-err" aria-live="polite"></div>
             <div><button type="submit" class="btn primary small">${t('save')}</button></div></form></details>
       </article>`) : html`<p class="card muted">${t('p.clinics.none')}</p>`}
       <p class="small muted" style="margin-top:.5rem">${t('p.clinics.note')}</p>
@@ -365,8 +365,9 @@ async function viewShare() {
 
   $$('.scope-f').forEach((f) => { f.onsubmit = async (ev) => {
     ev.preventDefault();
-    const cats = ['visits', ...$$('input[name=cat]:checked:not(:disabled)', f).map((x) => x.value)];
-    try { await api('PUT', `/api/me/grants/${f.dataset.grant}/scope`, { categories: cats }); toast(t('p.scope.saved')); viewShare(); } catch (e) { toast(e.message); }
+    const cats = $$('input[name=cat]:checked', f).map((x) => x.value);
+    if (!cats.length) { showError($('.scope-err', f), new Error(t('p.scope.none'))); return; }
+    try { await api('PUT', `/api/me/grants/${f.dataset.grant}/scope`, { categories: cats }); toast(t('p.scope.saved')); viewShare(); } catch (e) { showError($('.scope-err', f), e); }
   }; });
   $('#gen').onclick = async () => {
     try { await api('POST', '/api/me/codes'); await viewShare(); const c = $('#the-code'); if (c) c.focus(); } catch (e) { toast(e.message); }
@@ -417,16 +418,51 @@ function codeBox(c) {
 async function decide(id, approve, a) {
   const q = a.requests.find((x) => x.request_id === Number(id));
   const name = pick(q.clinic_name, q.clinic_name_ar);
+  let categories = [];
   if (approve) {
-    const ok = await confirmDialog({ title: t('p.approve.h', { clinic: name }), text: t('p.approve.text'), ok: t('p.approve') });
-    if (!ok) return;
+    categories = await chooseScope(name);
+    if (!categories) return;
   }
   try {
-    await api('POST', `/api/me/requests/${id}`, { approve });
+    await api('POST', `/api/me/requests/${id}`, approve ? { approve: true, categories } : { approve: false });
     toast(approve ? t('p.approved', { clinic: name }) : t('p.rejected', { clinic: name }));
     viewShare();
   } catch (e) { toast(e.message); }
 }
+
+// Approval names what is shared. Every box starts unticked; Approve stays off until one is ticked.
+function chooseScope(name) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const dlg = openDialog({
+      title: t('p.approve.h', { clinic: name }),
+      body: html`<p>${t('p.approve.text', { clinic: name })}</p>
+        <fieldset class="stack" id="ap-cats"><legend class="small">${t('p.approve.legend', { clinic: name })}</legend>
+          ${SCOPES.map((x) => html`<label class="check"><input type="checkbox" name="ap-cat" value="${x}"> ${t(`scope.${x}`)}</label>`)}
+        </fieldset>
+        <p class="small" id="ap-count" aria-live="polite"></p>
+        <p id="ap-what"></p>`,
+      foot: html`<button type="button" class="btn" data-close>${t('cancel')}</button><button type="button" class="btn primary" id="dlg-ok" disabled>${icon.check}${t('p.approve')}</button>`,
+      onClose: () => resolve(answer),
+    });
+    const picked = () => $$('input[name=ap-cat]:checked', dlg).map((x) => x.value);
+    const update = () => {
+      const c = picked();
+      $('#ap-count', dlg).textContent = t('p.approve.count', { n: c.length, total: SCOPES.length });
+      $('#ap-what', dlg).textContent = c.length
+        ? t('p.approve.what', { clinic: name, list: c.map((x) => t(`scope.${x}`)).join(t('list.sep')) })
+        : t('p.approve.pick');
+      $('#dlg-ok', dlg).disabled = !c.length;
+    };
+    $$('input[name=ap-cat]', dlg).forEach((x) => { x.onchange = update; });
+    update();
+    $('#dlg-ok', dlg).onclick = () => { const c = picked(); if (!c.length) return; answer = c; dlg.close(); };
+  });
+}
+
+// What a grant shares, in display order. 'all', and an old grant with no scope rows, share everything.
+const grantCats = (c) => (c.scope_mode === 'all' || (c.scope_mode !== 'selected' && !(c.scope || []).length)
+  ? SCOPES : SCOPES.filter((x) => (c.scope || []).includes(x)));
 
 const SCOPES = ['visits', 'prescriptions', 'orders', 'results', 'profile'];
 const vitalsP = (v) => (v ? html`<p class="small" style="margin-top:.5rem"><b>${t('vit.h')}:</b>

@@ -108,7 +108,20 @@ function watch(page, who) {
   await hp.goto(B + '/clinic/#/access'); await hp.waitForSelector('#code');
   await hp.fill('#code', code); await hp.click('#codef button[type=submit]'); await hp.waitForSelector('#code-out .msg.ok');
   await ap.waitForSelector('[data-approve]', { timeout: 15000 });
-  await ap.click('[data-approve]'); await ap.waitForSelector('#dlg-ok'); await ap.click('#dlg-ok'); await ap.waitForSelector('[data-revoke]:not([data-home])');
+  await ap.click('[data-approve]'); await ap.waitForSelector('#ap-cats');
+  // Approval names what is shared: five boxes, all unticked, Approve off until one is ticked.
+  check((await ap.$$('input[name=ap-cat]')).length === 5, 'approval dialog: five categories');
+  check((await ap.$$('input[name=ap-cat]:checked')).length === 0, 'approval dialog: a box starts ticked');
+  check(await ap.isDisabled('#dlg-ok'), 'approval dialog: Approve is enabled with nothing ticked');
+  check((await ap.textContent('#ap-count')).includes('0 of 5'), 'approval dialog: count missing');
+  await ap.check('input[name=ap-cat][value=results]');
+  check((await ap.textContent('#ap-count')).includes('1 of 5 categories selected'), 'approval dialog: count did not update');
+  check(/Shams Cardiology Centre will receive: Results and images\./.test(await ap.textContent('#ap-what')), 'approval dialog: the sentence does not name what is shared');
+  check(!(await ap.isDisabled('#dlg-ok')), 'approval dialog: Approve stays off after ticking');
+  await ap.screenshot({ path: S + '07b-p-approve-scope.png' });
+  await axe(ap, 'patient approval dialog');
+  for (const c of ['visits', 'prescriptions', 'orders', 'profile']) await ap.check(`input[name=ap-cat][value=${c}]`);
+  await ap.click('#dlg-ok'); await ap.waitForSelector('[data-revoke]:not([data-home])');
   await hp.goto(B + '/clinic/#/patient/1'); await hp.waitForSelector('#hist-h'); await hp.waitForTimeout(1200);
   const back = await hp.textContent('#main');
   check(back.includes('Complete blood count') || back.includes('CBC'), 'after re-approval Shams does not see the CBC again');

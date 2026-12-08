@@ -139,7 +139,7 @@ test('full journey: register → book → consult → patient sees → code → 
   assert.equal((await call('GET', `/api/clinic/patients/${pid}`, { token: hesham })).status, 403, 'a pending request gives no access');
   const acc = await call('GET', '/api/me/access', { token: pl });
   assert.equal(acc.body.requests.length, 1);
-  const ok = await call('POST', `/api/me/requests/${req1.body.request_id}`, { token: pl, body: { approve: true } });
+  const ok = await call('POST', `/api/me/requests/${req1.body.request_id}`, { token: pl, body: { approve: true, categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } });
   assert.equal(ok.body.result, 'approved');
 
   // 5. Receiving doctor sees the summary and prescriptions, not the private note or clinical detail.
@@ -167,6 +167,201 @@ test('full journey: register → book → consult → patient sees → code → 
   // 7. Persistence: a fresh login sees the same data.
   const pl2 = await login('laila.test@patient.example', reg.body.login.password);
   assert.equal((await call('GET', '/api/me/record', { token: pl2 })).body.visits.length, 2);
+});
+
+// ---------------------------------------------------------------- consent: the patient names what is shared
+// One patient with something in every category at Nile: a summary, a prescription, an order with a result,
+// an order still waiting, and a profile. Shams asks; the patient decides. Each test ends with access revoked.
+const CONSENT = { summary: 'CONSENT-SUMMARY shared text', rx: 'CONSENT-RX take with food', result: 'CONSENT-RESULT Hb 13.2', waiting: 'CONSENT Lipid profile', allergy: 'CONSENT-ALLERGY sulfa' };
+let consent;
+async function consentPatient() {
+  if (consent) return consent;
+  const nadia = await login(NADIA), mona = await login(MONA);
+  const reg = await call('POST', '/api/clinic/patients', { token: nadia, body: {
+    name: 'Rana Consent', phone: '0100 000 7788', email: 'rana.consent@patient.example', sex: 'F', date_of_birth: '1988-03-14',
+    profile: { allergies: CONSENT.allergy, chronic_conditions: 'Migraine' } } });
+  assert.equal(reg.status, 201, reg.text);
+  const pid = reg.body.patient.patient_id;
+  const v = await call('POST', `/api/clinic/patients/${pid}/visits`, { token: mona, body: {
+    complaint: 'Headache', diagnosis: 'Migraine', private_note: SENTINEL, shareable_summary: CONSENT.summary,
+    prescriptions: [{ drug: 'Paracetamol', dose: '500 mg', route: 'Oral', frequency: 'Every 8 hours', duration: '3 days', instructions: CONSENT.rx }],
+    orders: [{ type_code: 'lab', name: 'Complete blood count' }, { type_code: 'lab', name: CONSENT.waiting }], finalise: true } });
+  assert.equal(v.status, 201, v.text);
+  const orders = (await call('GET', `/api/clinic/visits/${v.body.visit_id}`, { token: mona })).body.orders;
+  const cbc = orders.find((o) => o.name === 'Complete blood count');
+  assert.equal((await call('PUT', `/api/orders/${cbc.order_id}/result`, { token: mona, body: { value: CONSENT.result } })).status, 200);
+  consent = { pid, vid: v.body.visit_id, cbc: cbc.order_id, pt: await login('rana.consent@patient.example', reg.body.login.password) };
+  return consent;
+}
+// Shams asks with a fresh code; returns the pending request id.
+async function shamsAsks(c) {
+  await db.run('DELETE FROM code_attempt');
+  const code = (await call('POST', '/api/me/codes', { token: c.pt })).body.code;
+  const r = await call('POST', '/api/clinic/access-requests', { token: await login(SAMAR), body: { code } });
+  assert.equal(r.status, 201, r.text);
+  return r.body.request_id;
+}
+const liveGrants = async (pid) => (await db.get('SELECT count(*)::int AS n FROM access_grant WHERE patient_id = @p AND clinic_id = 2 AND revoked_at IS NULL', { p: pid })).n;
+// What Dr Hesham's own SQL returns for this patient, table by table (RLS, not the API).
+async function heshamSql(c) {
+  const out = {};
+  await db.as(await uidOf(HESHAM), async (t) => {
+    for (const [k, sql] of Object.entries({
+      patient: 'SELECT * FROM patient WHERE patient_id = @p',
+      visit: 'SELECT * FROM visit WHERE patient_id = @p',
+      prescription: 'SELECT * FROM prescription WHERE visit_id = @v',
+      clinic_order: 'SELECT * FROM clinic_order WHERE visit_id = @v',
+      order_result: 'SELECT * FROM order_result WHERE order_id = @o',
+      profile: 'SELECT * FROM patient_profile WHERE patient_id = @p',
+      allergy: 'SELECT * FROM patient_allergy WHERE patient_id = @p',
+    })) out[k] = (await t.all(sql, { p: c.pid, v: c.vid, o: c.cbc })).length;
+  });
+  return out;
+}
+
+test('consent 2: approving with no categories is refused, and no grant exists afterwards', async () => {
+  const c = await consentPatient();
+  const rid = await shamsAsks(c);
+  for (const body of [{ approve: true }, { approve: true, categories: [] }, { approve: true, categories: ['everything', 'private_note'] }]) {
+    const r = await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.body.code, 'no_categories');
+  }
+  assert.equal(await liveGrants(c.pid), 0, 'no grant row');
+  assert.equal((await db.get('SELECT status FROM access_request WHERE request_id = @r', { r: rid })).status, 'pending', 'the request is still waiting');
+  // The old two-argument function, called by hand, cannot approve either.
+  await db.as(await uidOf('rana.consent@patient.example'), async (t) =>
+    assert.equal((await t.get('SELECT maak_decide_request(@r, true) AS r', { r: rid })).r, 'no_categories'));
+  assert.equal(await liveGrants(c.pid), 0);
+  assert.equal((await call('GET', `/api/clinic/patients/${c.pid}`, { token: await login(HESHAM) })).status, 403);
+  // A grant inserted without a scope fails closed, and nobody can insert a new legacy_full one.
+  assert.equal((await db.get('SELECT column_default FROM information_schema.columns WHERE table_name = @t AND column_name = @c', { t: 'access_grant', c: 'scope_mode' })).column_default, "'selected'::text");
+  await assert.rejects(db.run(`INSERT INTO access_grant (patient_id, clinic_id, scope_mode) VALUES (@p, 2, 'legacy_full')`, { p: c.pid }), /legacy_full/);
+  assert.equal((await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: false } })).body.result, 'rejected');
+});
+
+test('consent 1 + 5: a results-only grant returns results, and on the very first read nothing else', async () => {
+  const c = await consentPatient();
+  const hesham = await login(HESHAM);
+  const rid = await shamsAsks(c);
+  const ok = await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: true, categories: ['results'] } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual(ok.body.categories, ['results']);
+  const g = await db.get('SELECT grant_id, scope_mode FROM access_grant WHERE patient_id = @p AND clinic_id = 2 AND revoked_at IS NULL', { p: c.pid });
+  assert.equal(g.scope_mode, 'selected');
+  assert.deepEqual((await db.all('SELECT category FROM grant_scope WHERE grant_id = @g', { g: g.grant_id })).map((r) => r.category), ['results']);
+
+  // The first read after approval (consent 5): scope is already in force.
+  const r = await call('GET', `/api/clinic/patients/${c.pid}`, { token: hesham });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.access.scope, ['results']);
+  // Results: there.
+  const shell = r.body.visits.find((v) => v.visit_id === c.vid);
+  assert.ok(shell, 'the consultation the result came from is listed');
+  assert.equal(shell.orders.length, 1, 'only the order that has a result');
+  assert.equal(shell.orders[0].result_value, CONSENT.result);
+  // Visit summaries: not there.
+  assert.equal(shell.summary_withheld, true);
+  assert.equal(shell.shareable_summary, null);
+  assert.ok(!r.text.includes(CONSENT.summary), 'no visit summary anywhere in the response');
+  // Prescriptions: not there.
+  assert.equal(shell.prescriptions.length, 0);
+  assert.ok(!r.text.includes(CONSENT.rx), 'no prescription anywhere in the response');
+  // Profile: not there.
+  assert.equal(r.body.profile, null);
+  assert.ok(!r.text.includes(CONSENT.allergy), 'no allergy anywhere in the response');
+  // Orders still waiting for a result (category 'orders'): not there.
+  assert.ok(!r.text.includes(CONSENT.waiting), 'no order without a result');
+  // The private note, never.
+  assert.ok(!r.text.includes(SENTINEL));
+
+  // The same through Dr Hesham's own SQL, one assertion per excluded category.
+  const sql = await heshamSql(c);
+  assert.equal(sql.visit, 0, 'SQL: no visit rows, so no summaries');
+  assert.equal(sql.prescription, 0, 'SQL: no prescriptions');
+  assert.equal(sql.profile, 0, 'SQL: no profile');
+  assert.equal(sql.allergy, 0, 'SQL: no allergies');
+  assert.equal(sql.clinic_order, 1, 'SQL: only the order that has a result');
+  assert.equal(sql.order_result, 1, 'SQL: the result');
+  assert.equal((await call('POST', '/api/me/access/2/revoke', { token: c.pt })).body.revoked, 1);
+});
+
+test('consent 5: approve one category, then at once ask for an excluded one and get nothing', async () => {
+  const c = await consentPatient();
+  const hesham = await login(HESHAM);
+  const rid = await shamsAsks(c);
+  assert.equal((await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: true, categories: ['prescriptions'] } })).status, 200);
+  // Immediately: the excluded category, by SQL and by the record route.
+  await db.as(await uidOf(HESHAM), async (t) => {
+    assert.equal((await t.all('SELECT * FROM order_result WHERE order_id = @o', { o: c.cbc })).length, 0, 'results excluded');
+    assert.equal((await t.all('SELECT * FROM clinic_order WHERE order_id = @o', { o: c.cbc })).length, 0, 'orders excluded');
+  });
+  const rec = await call('GET', `/api/clinic/patients/${c.pid}/record?types=lab`, { token: hesham });
+  assert.ok(!rec.text.includes(CONSENT.result), 'results excluded from the record view');
+  const r = await call('GET', `/api/clinic/patients/${c.pid}`, { token: hesham });
+  const shell = r.body.visits.find((v) => v.visit_id === c.vid);
+  assert.equal(shell.prescriptions.length, 1, 'the chosen category is there');
+  assert.equal(shell.orders.length, 0);
+  assert.ok(!r.text.includes(CONSENT.summary));
+  assert.equal((await call('POST', '/api/me/access/2/revoke', { token: c.pt })).body.revoked, 1);
+});
+
+test('consent 3: scope_mode "selected" with no grant_scope rows returns nothing', async () => {
+  const c = await consentPatient();
+  const rid = await shamsAsks(c);
+  assert.equal((await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: true, categories: ['visits'] } })).status, 200);
+  const g = await db.get('SELECT grant_id FROM access_grant WHERE patient_id = @p AND clinic_id = 2 AND revoked_at IS NULL', { p: c.pid });
+  await db.run('DELETE FROM grant_scope WHERE grant_id = @g', { g: g.grant_id });   // the save that "failed"
+  assert.equal((await db.get('SELECT scope_mode FROM access_grant WHERE grant_id = @g', { g: g.grant_id })).scope_mode, 'selected');
+  assert.equal((await call('GET', `/api/clinic/patients/${c.pid}`, { token: await login(HESHAM) })).status, 403, 'not even the name');
+  const sql = await heshamSql(c);
+  for (const [k, n] of Object.entries(sql)) assert.equal(n, 0, `SQL: no ${k}`);
+  // The scope route refuses to write an empty set, so this state only comes from a fault, and it fails closed.
+  const e = await call('PUT', `/api/me/grants/${g.grant_id}/scope`, { token: c.pt, body: { categories: [] } });
+  assert.equal(e.body.code, 'no_categories');
+  assert.equal((await call('POST', '/api/me/access/2/revoke', { token: c.pt })).body.revoked, 1);
+});
+
+test('consent 4: a legacy_full grant (made before scope_mode) still returns the whole record', async () => {
+  const c = await consentPatient();
+  // A row as the migration left it: the trigger only stops NEW legacy_full grants, so set it after.
+  const g = await db.get(`INSERT INTO access_grant (patient_id, clinic_id, scope_mode) VALUES (@p, 2, 'all') RETURNING grant_id`, { p: c.pid });
+  await db.run(`UPDATE access_grant SET scope_mode = 'legacy_full' WHERE grant_id = @g`, { g: g.grant_id });
+  const r = await call('GET', `/api/clinic/patients/${c.pid}`, { token: await login(HESHAM) });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.access.scope, ['visits', 'prescriptions', 'orders', 'results', 'profile']);
+  const v = r.body.visits.find((x) => x.visit_id === c.vid);
+  assert.equal(v.shareable_summary, CONSENT.summary);
+  assert.equal(v.prescriptions.length, 1);
+  assert.equal(v.orders.length, 2);
+  assert.ok(v.orders.some((o) => o.result_value === CONSENT.result));
+  assert.ok(r.body.profile, 'profile shared');
+  assert.ok(!r.text.includes(SENTINEL), 'never the private note');
+  const acc = (await call('GET', '/api/me/access', { token: c.pt })).body.clinics.find((x) => x.clinic_id === 2);
+  assert.equal(acc.scope_mode, 'legacy_full');
+  assert.equal((await call('POST', '/api/me/access/2/revoke', { token: c.pt })).body.revoked, 1);
+});
+
+test('consent 6: revoking a scoped grant leaves the clinic only what it wrote itself', async () => {
+  const c = await consentPatient();
+  const hesham = await login(HESHAM);
+  const rid = await shamsAsks(c);
+  assert.equal((await call('POST', `/api/me/requests/${rid}`, { token: c.pt, body: { approve: true, categories: ['visits', 'results'] } })).status, 200);
+  const own = await call('POST', `/api/clinic/patients/${c.pid}/visits`, { token: hesham, body: {
+    diagnosis: 'Palpitations', shareable_summary: 'CONSENT-SHAMS own summary', private_note: 'Shams note', finalise: true } });
+  assert.equal(own.status, 201, own.text);
+  const before = await call('GET', `/api/clinic/patients/${c.pid}`, { token: hesham });
+  assert.ok(before.text.includes(CONSENT.summary) && before.text.includes(CONSENT.result), 'scoped share in force');
+  assert.equal((await call('POST', '/api/me/access/2/revoke', { token: c.pt })).body.revoked, 1);
+  const after = await call('GET', `/api/clinic/patients/${c.pid}`, { token: hesham });
+  assert.equal(after.status, 200, 'Shams still knows the patient through its own visit');
+  assert.deepEqual(after.body.visits.map((v) => v.clinic_id), [2], 'only the visit Shams wrote');
+  assert.equal(after.body.visits[0].shareable_summary, 'CONSENT-SHAMS own summary');
+  assert.ok(!after.text.includes(CONSENT.summary) && !after.text.includes(CONSENT.result) && !after.text.includes(CONSENT.rx));
+  assert.equal(after.body.profile, null);
+  const sql = await heshamSql(c);
+  assert.equal(sql.visit, 1, 'SQL: its own visit only');
+  assert.equal(sql.clinic_order + sql.order_result + sql.prescription + sql.profile + sql.allergy, 0, 'SQL: nothing from Nile');
 });
 
 test('direct database checks: Row Level Security holds even for hand-written SQL', async () => {
@@ -331,7 +526,7 @@ async function regrantShams(ahmed, samar) {
   const code = (await call('POST', '/api/me/codes', { token: ahmed })).body.code;
   const r = await call('POST', '/api/clinic/access-requests', { token: samar, body: { code } });
   assert.equal(r.status, 201, r.text);
-  assert.equal((await call('POST', `/api/me/requests/${r.body.request_id}`, { token: ahmed, body: { approve: true } })).body.result, 'approved');
+  assert.equal((await call('POST', `/api/me/requests/${r.body.request_id}`, { token: ahmed, body: { approve: true, categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } })).body.result, 'approved');
 }
 let ORDER, MEDIA, NOTE_VISIT;
 
@@ -429,11 +624,15 @@ test('§8.5: attachment source cannot be forged in either direction; the patient
   assert.equal((await call('DELETE', `/api/media/${MEDIA}`, { token: await login(FATMA) })).status, 404, 'not someone else’s');
 });
 
-test('§8.6: scope "visits" only hides prescriptions, orders, results and profile; no scope rows shares everything', async () => {
+test('§8.6: scope "visits" only hides prescriptions, orders, results and profile; all five is scope_mode "all"', async () => {
   const ahmed = await login(AHMED), hesham = await login(HESHAM);
   const shams = (await call('GET', '/api/me/access', { token: ahmed })).body.clinics.find((c) => c.clinic_id === 2);
-  assert.deepEqual(shams.scope, [], 'no rows = the whole record');
-  assert.equal((await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['orders'] } })).body.code, 'visits_required');
+  assert.equal(shams.scope_mode, 'all');
+  const none = await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: [] } });
+  assert.equal(none.status, 400);
+  assert.equal(none.body.code, 'no_categories');
+  assert.match(none.body.error, /revoke/i, 'the refusal points at revoke');
+  assert.equal((await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['orders'] } })).status, 200, 'summaries are optional now');
   assert.equal((await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['visits'] } })).status, 200);
   const p = await call('GET', '/api/clinic/patients/1', { token: hesham });
   const nile = p.body.visits.filter((v) => v.clinic_id === 1);
@@ -443,7 +642,9 @@ test('§8.6: scope "visits" only hides prescriptions, orders, results and profil
   await db.as(await uidOf(HESHAM), async (t) => assert.equal((await t.all('SELECT * FROM patient_profile WHERE patient_id = 1')).length, 0));
   const all = await call('PUT', `/api/me/grants/${shams.grant_id}/scope`, { token: ahmed, body: { categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } });
   assert.equal(all.body.full, true);
+  assert.equal(all.body.scope_mode, 'all');
   assert.equal((await db.get('SELECT count(*)::int AS n FROM grant_scope WHERE grant_id = @g', { g: shams.grant_id })).n, 0);
+  assert.equal((await db.get('SELECT scope_mode FROM access_grant WHERE grant_id = @g', { g: shams.grant_id })).scope_mode, 'all');
   assert.equal((await getBytes(`/api/media/${MEDIA}`, hesham)).status, 200);
 });
 
@@ -687,7 +888,7 @@ test('revoking the HOME clinic: its doctors lose allergies, conditions, medicine
   const code = (await call('POST', '/api/me/codes', { token: ahmed })).body.code;
   const req = await call('POST', '/api/clinic/access-requests', { token: nadia, body: { code } });
   assert.equal(req.status, 201, req.text);
-  await call('POST', `/api/me/requests/${req.body.request_id}`, { token: ahmed, body: { approve: true } });
+  await call('POST', `/api/me/requests/${req.body.request_id}`, { token: ahmed, body: { approve: true, categories: ['visits', 'prescriptions', 'orders', 'results', 'profile'] } });
   assert.equal((await call('GET', '/api/clinic/patients/1', { token: mona })).body.profile.chronic_conditions, P.chronic_conditions);
 
   // Put the seed back for the tests after this one.

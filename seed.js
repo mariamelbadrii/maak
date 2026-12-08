@@ -353,8 +353,8 @@ async function seed(db) {
     const req = await t.get(`INSERT INTO access_request (patient_id, clinic_id, code_id, requested_by, requested_at, status, decided_at)
                  VALUES (1, 2, @code, @u, now() - interval '12 days 29 minutes', 'approved', now() - interval '12 days 27 minutes')
                  RETURNING request_id`, { code: code.code_id, u: samar });
-    await t.run(`INSERT INTO access_grant (patient_id, clinic_id, request_id, granted_at)
-                 VALUES (1, 2, @r, now() - interval '12 days 27 minutes')`, { r: req.request_id });
+    await t.run(`INSERT INTO access_grant (patient_id, clinic_id, request_id, granted_at, scope_mode)
+                 VALUES (1, 2, @r, now() - interval '12 days 27 minutes', 'all')`, { r: req.request_id });
     await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, at, action) VALUES
                  (1, 2, @s, now() - interval '12 days 29 minutes', 'requested_access'),
                  (1, 2, @h, now() - interval '9 days 2 hours', 'opened_record')`, { s: samar, h: hesham });

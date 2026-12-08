@@ -534,8 +534,8 @@ async function growDemo(t, ctx) {
                  VALUES (@p, @code, now() - make_interval(mins => @m + 3), now() - make_interval(mins => @m - 7), now() - make_interval(mins => @m), 2) RETURNING code_id`, { p, code: codeText, m: ageMin });
     const req = await t.get(`INSERT INTO access_request (patient_id, clinic_id, code_id, requested_by, requested_at, status, decided_at)
                  VALUES (@p, 2, @c, @u, now() - make_interval(mins => @m), 'approved', now() - make_interval(mins => @m - 4)) RETURNING request_id`, { p, c: c.code_id, u: samar, m: ageMin });
-    await t.run(`INSERT INTO access_grant (patient_id, clinic_id, request_id, granted_at, revoked_at)
-                 VALUES (@p, 2, @r, now() - make_interval(mins => @m - 4), CASE WHEN @rv::int IS NULL THEN NULL ELSE now() - make_interval(mins => @rv::int) END)`, { p, r: req.request_id, m: ageMin, rv: revokedMin });
+    await t.run(`INSERT INTO access_grant (patient_id, clinic_id, request_id, granted_at, revoked_at, scope_mode)
+                 VALUES (@p, 2, @r, now() - make_interval(mins => @m - 4), CASE WHEN @rv::int IS NULL THEN NULL ELSE now() - make_interval(mins => @rv::int) END, 'all')`, { p, r: req.request_id, m: ageMin, rv: revokedMin });
     await t.run(`INSERT INTO access_log (patient_id, clinic_id, user_id, at, action) VALUES
                  (@p, 2, @s, now() - make_interval(mins => @m), 'requested_access'), (@p, 2, @h, now() - make_interval(mins => @m - 30), 'viewed_shared_history')`, { p, s: samar, h: hesham, m: ageMin });
   };

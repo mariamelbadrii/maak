@@ -64,7 +64,11 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
   - The patient can add their own result photo, or remove an image.
 - **History by type.** The record can be filtered to consultations, all tests and imaging, or one type, newest first.
 - **Consultation.** A template per specialty (tap an option to write it in), vital signs, a referral to another specialty, and a warning when a medicine matches a recorded allergy or was prescribed in the last 90 days. It checks the recorded allergen against the drug's ingredients and class in the national register, using a small hand-written set of known patterns; it is not a drug-interaction database.
-- **Sharing only part of the record.** For each clinic with access, the patient chooses which of these it sees: prescriptions, tests ordered, results and images, allergies and medicines. Consultation summaries are always shared; to share nothing, the patient revokes access.
+- **Sharing only part of the record.** The patient chooses what a clinic sees **when approving its request**. There are five categories: consultation summaries, prescriptions, tests ordered, results and images, and allergies, conditions and medicines.
+  - Every box starts unticked. Approve stays off until at least one is ticked. The dialog counts the choices ("1 of 5 categories selected") and names what the clinic will receive.
+  - Any non-empty choice is allowed, including results without summaries. A clinic shown results but not summaries sees which consultation each result came from (date, clinic, doctor), never the summary.
+  - The patient can change the choice later. Choosing nothing is refused; to share nothing, the patient revokes access.
+  - The private note is never shareable, whatever is chosen.
 - **Fees.**
   - Each clinic sets its first-visit (كشف) and follow-up (إعادة) fee.
   - The fee is recorded when the doctor finalises.
@@ -264,9 +268,9 @@ All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` 
 4. **Code → request → approval.**
    - In the patient app, go to **Sharing → Get an access code**. Six characters appear in large type; the patient shows the screen without needing to speak.
    - In the clinic app, sign in as Dr. Hesham (Shams). Go to **Record access**, type the code and click **Send request to the patient**.
-   - The patient app shows the request within a few seconds. Click **Approve**.
+   - The patient app shows the request within a few seconds. Click **Approve**. A dialog lists the five categories, all unticked; tick **Consultation summaries** and **Prescriptions** (for this walk-through) and click **Approve**.
 5. **Receiving doctor sees permitted history.** In Shams, open the patient from **Record access** or **Patients**.
-   - **Visible:** Nile's visit date, doctor, shareable summary and prescriptions, marked *Shared from Nile Family Clinic*.
+   - **Visible:** what the patient ticked. With summaries and prescriptions: Nile's visit date, doctor, shareable summary and prescriptions, marked *Shared from Nile Family Clinic*. A banner names the categories the patient chose.
    - **Hidden:** the private note and Nile's full clinical detail (complaint, examination, diagnosis, plan).
    - The patient's **Who looked at my record** list shows the view.
 6. **Revoke → denied.**
@@ -341,7 +345,7 @@ All in `schema.sql`. The application applies and versions it on start.
 | `visit_charge`, `receipt` | The fee for a visit (first / follow-up, paid) and its numbered receipt. Readable only by the clinic (and the patient's own receipts) |
 | `doctor_block`, `appointment_change` | Blocked time (unused since round four, kept so nothing is erased); each move of an appointment, with who, when and why |
 | `notification` | Per-user notifications, written by database triggers |
-| `grant_scope` | Which categories a clinic with access may see; no rows means the whole record |
+| `grant_scope` | Which categories a clinic with access may see, when the grant's `scope_mode` is `selected` |
 | `password_reset` | SHA-256 of each single-use reset token, 30-minute expiry. No application-role access at all |
 | `audit_event` | Who inserted, changed or deleted which row, written by triggers on 18 tables; updates and deletes are refused |
 
@@ -403,7 +407,7 @@ Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
 **API and database:** `npm test` (`test/access.test.js`), over real HTTP. It passes on embedded PostgreSQL and on PostgreSQL 16 (`TEST_DATABASE_URL=… npm test`).
 
 - **Sign-in.** A wrong password, a forged token, the examiner account in the apps and a patient account in the clinic app are all refused. Logout ends the session.
-- **The whole journey.** Register → book → overlapping booking refused → front desk cannot write or read consultations → draft is not visible to the patient → finalise → a final visit cannot be edited → the patient sees summary, prescriptions and reminder, never the private note → code → single use → a pending request gives no access → approve → Shams sees the summary and prescriptions but not the private note or diagnosis → revoke → Shams sees only its own visit → data persists for a new session.
+- **The whole journey.** Register → book → overlapping booking refused → front desk cannot write or read consultations → draft is not visible to the patient → finalise → a final visit cannot be edited → the patient sees summary, prescriptions and reminder, never the private note → code → single use → a pending request gives no access → approve, naming categories → Shams sees the summary and prescriptions but not the private note or diagnosis → revoke → Shams sees only its own visit → data persists for a new session.
 - **Direct database checks (Row Level Security).** These are hand-written SQL run as each user:
   - A patient sees only themself and no private notes.
   - Front desk reads no consultations and cannot read sessions.
@@ -425,7 +429,14 @@ Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
   - After a revoke, that clinic cannot fetch the image bytes, nor the allergies and medicines.
   - The front desk gets 403 or nothing from every order, result and image route, and reads none of those tables.
   - An image's source (`clinic` or `patient`) cannot be forged in either direction.
-  - With a scope of only "visits", prescriptions, orders, results and the profile are hidden. No scope rows means everything is shared.
+  - With a scope of only "visits", prescriptions, orders, results and the profile are hidden. All five categories is stored as `scope_mode = 'all'`.
+- **Consent.** Six tests beside the private-note (SENTINEL) test:
+  - A results-only grant returns results and, checked one by one, no visit summaries, no prescriptions and no profile, both through the API and through the doctor's own SQL.
+  - Approving with no categories is refused, and no grant row exists afterwards. The old two-argument database function cannot approve either.
+  - `scope_mode = 'selected'` with no `grant_scope` rows returns nothing, not even the patient's name.
+  - A `legacy_full` grant still returns the whole record.
+  - Scope is in force on the first read after approval.
+  - Revoking a scoped grant leaves the clinic only what it wrote itself.
   - A reset link works once, expires, and signs out every session.
   - Also tested: drug warnings, fees and receipts, notifications, the clinic administrator adding and deactivating staff, appointment history, and the audit trail being append-only.
 
@@ -488,6 +499,8 @@ Not done: a session with a real screen-reader user. Automated tools and the chec
 - **Revocation in an open page.** The API refuses access at once after a revoke. A Shams page that is already open notices within about 8 seconds.
 - **Free hosting.** The free Neon database pauses when idle, so the first request after a pause can take a few seconds.
 - **Prescriptions.** A line can be picked from the Egyptian drug register or typed. The allergy warning checks the recorded allergen against the drug's ingredients and class, using a small hand-written set of known patterns. That covers 16 drug classes (penicillins, cephalosporins, carbapenems, sulfonamides, NSAIDs, salicylates, macrolides, quinolones, tetracyclines, aminoglycosides, opioids, iodinated contrast, amide local anaesthetics, ACE inhibitors, nitroimidazoles, aromatic anticonvulsants) and 23 single drugs, and nothing outside those lists. An allergy typed as text, and the 90-day duplicate warning, are word matches. None of this is an interaction check. Ma'ak never suggests a dose. The seed uses common adult regimens for illustration only.
+- **Grants made before the consent fix.** `access_grant.scope_mode` says what a grant shares: `all`, `selected` (only the `grant_scope` rows; none means nothing), or `legacy_full` for grants that existed before the column. A `legacy_full` grant behaves as before: no rows means the whole record. New grants are never `legacy_full`: the column defaults to `selected` and a trigger refuses it. The patient turns a legacy grant into an explicit one by saving its scope once.
+- **What "results" carries.** A result is meaningless without the test it answers, so a clinic shown results also sees the order line of each order that has a result. Orders still waiting for a result need "tests ordered".
 - **Out of scope:** offline sync, OCR, AI, telemedicine, insurance, payments, pharmacy, labs, analytics, native apps, interoperability.
 
 ## Project layout

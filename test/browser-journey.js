@@ -108,7 +108,10 @@ async function axe(page, name) {
   // patient approves (poll picks it up)
   await pp.waitForSelector('[data-approve]', { timeout: 15000 });
   await pp.screenshot({ path: S + '10-p-request.png', fullPage: true });
-  await pp.click('[data-approve]'); await pp.waitForSelector('#dlg-ok'); await pp.click('#dlg-ok'); await pp.waitForSelector('[data-revoke]:not([data-home])');
+  await pp.click('[data-approve]'); await pp.waitForSelector('#dlg-ok');
+  if (!(await pp.isDisabled('#dlg-ok'))) errors.push('Approve is enabled before anything is ticked');
+  for (const c of ['visits', 'prescriptions']) await pp.check(`input[name=ap-cat][value=${c}]`);
+  await pp.click('#dlg-ok'); await pp.waitForSelector('[data-revoke]:not([data-home])');
   // Hesham opens record
   await sp.goto(B + `/clinic/#/patient/${pid}`); await sp.waitForSelector('#hist-h');
   const shText = await sp.textContent('#main');

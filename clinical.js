@@ -373,16 +373,15 @@ module.exports = function register(ctx) {
   });
 
   // ================================================================ scoped sharing (US-5.5)
-  route('put', '/api/me/grants/:id/scope', ['patient'], 'Choose what a clinic with access may see: {categories: [visits, prescriptions, orders, results, profile]}. All five = the whole record.', async (req, t) => {
-    const g = await t.get('SELECT grant_id FROM access_grant WHERE grant_id = @g AND patient_id = @p AND revoked_at IS NULL', { g: id(req.params.id), p: req.user.patient_id });
-    if (!g) throw notFound('Access not found', 'الصلاحية غير موجودة');
+  route('put', '/api/me/grants/:id/scope', ['patient'], 'Choose what a clinic with access may see: {categories: any non-empty subset of visits, prescriptions, orders, results, profile}. To share nothing, revoke.', async (req, t) => {
     const cats = [...new Set((Array.isArray((req.body || {}).categories) ? req.body.categories : []).filter((c) => CATEGORIES.includes(c)))];
-    if (!cats.includes('visits')) {
-      throw bad('A clinic with access always sees your consultations’ summaries. To share nothing, revoke its access instead.', 'العيادة التي لديها صلاحية ترى ملخصات استشاراتك دائمًا. لعدم مشاركة أي شيء، ألغِ صلاحيتها.', 'visits_required');
+    if (!cats.length) {
+      throw bad('Choose at least one thing to share. To share nothing with this clinic, revoke its access instead.',
+        'اختر شيئًا واحدًا على الأقل للمشاركة. لعدم مشاركة أي شيء مع هذه العيادة، ألغِ صلاحيتها.', 'no_categories');
     }
-    await t.run('DELETE FROM grant_scope WHERE grant_id = @g', { g: g.grant_id });
-    if (cats.length < CATEGORIES.length) for (const c of cats) await t.run('INSERT INTO grant_scope (grant_id, category) VALUES (@g, @c)', { g: g.grant_id, c });
-    return { grant_id: g.grant_id, categories: cats.length < CATEGORIES.length ? cats : CATEGORIES, full: cats.length === CATEGORIES.length };
+    const r = await t.get('SELECT maak_set_grant_scope(@g, @c::text[]) AS r', { g: id(req.params.id), c: `{${cats.join(',')}}` });
+    if (r.r === 'not_found') throw notFound('Access not found', 'الصلاحية غير موجودة');
+    return { grant_id: id(req.params.id), scope_mode: r.r, categories: CATEGORIES.filter((c) => cats.includes(c)), full: r.r === 'all' };
   });
 
   // ================================================================ scheduling extras (US-1.4, US-1.5)

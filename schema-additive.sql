@@ -388,3 +388,149 @@ CREATE POLICY ref_read ON order_catalogue FOR SELECT TO maak_app USING (true);
 DROP POLICY IF EXISTS ref_read ON catalogue_specialty;
 CREATE POLICY ref_read ON catalogue_specialty FOR SELECT TO maak_app USING (true);
 GRANT SELECT ON order_catalogue, catalogue_specialty TO maak_app;
+
+-- ===================================================================== consent: the grant says what it is
+-- A grant used to mean "everything" when it had no grant_scope rows, so a scope that failed to save
+-- shared the whole record. scope_mode now says it outright:
+--   legacy_full  made before this column existed; behaves exactly as before (no rows = everything)
+--   all          the patient ticked every category
+--   selected     only the categories in grant_scope; NO rows means NO access
+-- Existing rows take legacy_full from the ADD COLUMN; the default then becomes 'selected', so an insert
+-- that forgets the scope shares nothing, and a trigger refuses any new legacy_full grant.
+ALTER TABLE access_grant ADD COLUMN IF NOT EXISTS scope_mode TEXT NOT NULL DEFAULT 'legacy_full'
+  CHECK (scope_mode IN ('legacy_full', 'all', 'selected'));
+ALTER TABLE access_grant ALTER COLUMN scope_mode SET DEFAULT 'selected';
+
+CREATE OR REPLACE FUNCTION maak_no_new_legacy() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.scope_mode = 'legacy_full' THEN
+    RAISE EXCEPTION 'a new grant must say its scope (all or selected), not legacy_full';
+  END IF;
+  RETURN NEW;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'access_grant_no_legacy') THEN
+    CREATE TRIGGER access_grant_no_legacy BEFORE INSERT ON access_grant FOR EACH ROW EXECUTE FUNCTION maak_no_new_legacy();
+  END IF;
+END $$;
+
+-- Does this grant cover category cat? One place for the rule.
+CREATE OR REPLACE FUNCTION maak_grant_covers(g INTEGER, mode TEXT, cat TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE mode
+    WHEN 'all' THEN true
+    WHEN 'selected' THEN EXISTS (SELECT 1 FROM grant_scope s WHERE s.grant_id = g AND s.category = cat)
+    WHEN 'legacy_full' THEN NOT EXISTS (SELECT 1 FROM grant_scope s WHERE s.grant_id = g)
+                         OR EXISTS (SELECT 1 FROM grant_scope s WHERE s.grant_id = g AND s.category = cat)
+    ELSE false END
+$$;
+
+-- A live grant that shares at least something. A 'selected' grant with no categories shares nothing,
+-- not even the patient's name.
+CREATE OR REPLACE FUNCTION maak_granted(p INTEGER) RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (SELECT 1 FROM access_grant g
+                 WHERE g.patient_id = p AND g.clinic_id = maak_clinic() AND g.revoked_at IS NULL
+                   AND (g.scope_mode <> 'selected' OR EXISTS (SELECT 1 FROM grant_scope s WHERE s.grant_id = g.grant_id)))
+$$;
+
+-- A live grant that covers this category.
+CREATE OR REPLACE FUNCTION maak_granted(p INTEGER, cat TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (SELECT 1 FROM access_grant g
+                 WHERE g.patient_id = p AND g.clinic_id = maak_clinic() AND g.revoked_at IS NULL
+                   AND maak_grant_covers(g.grant_id, g.scope_mode, cat))
+$$;
+
+-- The visit row carries the shareable summary, so another clinic reads it only under 'visits'.
+DROP POLICY IF EXISTS visit_read ON visit;
+CREATE POLICY visit_read ON visit FOR SELECT TO maak_app USING (
+     (maak_role() = 'doctor' AND clinic_id = maak_clinic())
+  OR (maak_role() = 'patient' AND status = 'final' AND patient_id = maak_patient())
+  OR (maak_role() = 'doctor' AND status = 'final' AND maak_granted(patient_id, 'visits')));
+
+-- A result is only readable with the name of the test it answers, so under 'results' the order row of
+-- an order that HAS a result is readable too. Orders still waiting for a result need 'orders'.
+CREATE OR REPLACE FUNCTION maak_order_has_result(o INTEGER) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (SELECT 1 FROM order_result r WHERE r.order_id = o)
+$$;
+DROP POLICY IF EXISTS ord_read ON clinic_order;
+CREATE POLICY ord_read ON clinic_order FOR SELECT TO maak_app USING (
+     maak_visit_sees(visit_id, 'orders')
+  OR (maak_visit_sees(visit_id, 'results') AND maak_order_has_result(order_id)));
+
+-- Without 'visits', a clinic that was shared prescriptions, orders or results still needs to know which
+-- consultation each came from: date, clinic and doctor. Never the summary.
+CREATE OR REPLACE FUNCTION maak_shared_visit_context(p INTEGER)
+RETURNS TABLE (visit_id INTEGER, visit_date TEXT, clinic_id INTEGER, doctor_id INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT v.visit_id, v.visit_date, v.clinic_id, v.doctor_id FROM visit v
+  WHERE v.patient_id = p AND v.status = 'final' AND maak_role() = 'doctor' AND v.clinic_id <> maak_clinic()
+    AND (maak_granted(p, 'prescriptions') OR maak_granted(p, 'orders') OR maak_granted(p, 'results'))
+$$;
+
+-- Writes a grant's scope. all five = 'all'; fewer = 'selected' plus one row each. Empty is refused.
+CREATE OR REPLACE FUNCTION maak_write_scope(g INTEGER, cats TEXT[]) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+DECLARE c TEXT[];
+BEGIN
+  SELECT coalesce(array_agg(DISTINCT x), '{}') INTO c FROM unnest(coalesce(cats, '{}')) x
+    WHERE x IN ('visits', 'prescriptions', 'orders', 'results', 'profile');
+  IF cardinality(c) = 0 THEN RETURN 'no_categories'; END IF;
+  DELETE FROM grant_scope WHERE grant_id = g;
+  IF cardinality(c) = 5 THEN
+    UPDATE access_grant SET scope_mode = 'all' WHERE grant_id = g;
+    RETURN 'all';
+  END IF;
+  UPDATE access_grant SET scope_mode = 'selected' WHERE grant_id = g;
+  INSERT INTO grant_scope (grant_id, category) SELECT g, x FROM unnest(c) x;
+  RETURN 'selected';
+END $$;
+
+-- The patient changes the scope of one of their own live grants.
+CREATE OR REPLACE FUNCTION maak_set_grant_scope(p_grant INTEGER, cats TEXT[]) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF maak_role() IS DISTINCT FROM 'patient' OR NOT EXISTS (SELECT 1 FROM access_grant g
+       WHERE g.grant_id = p_grant AND g.patient_id = maak_patient() AND g.revoked_at IS NULL) THEN
+    RETURN 'not_found';
+  END IF;
+  RETURN maak_write_scope(p_grant, cats);
+END $$;
+
+-- Approval names what is shared. The request, the grant and its scope change together or not at all:
+-- approving with no categories changes nothing and returns 'no_categories'.
+CREATE OR REPLACE FUNCTION maak_decide_request(p_request INTEGER, p_approve BOOLEAN, p_categories TEXT[]) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+DECLARE r access_request%ROWTYPE; g INTEGER; n INTEGER;
+BEGIN
+  SELECT * INTO r FROM access_request x WHERE x.request_id = p_request FOR UPDATE;
+  IF NOT FOUND OR maak_role() IS DISTINCT FROM 'patient' OR r.patient_id <> maak_patient() THEN RETURN 'not_found'; END IF;
+  IF r.status <> 'pending' THEN RETURN 'already_decided'; END IF;
+  IF p_approve THEN
+    SELECT count(DISTINCT x) INTO n FROM unnest(coalesce(p_categories, '{}')) x
+      WHERE x IN ('visits', 'prescriptions', 'orders', 'results', 'profile');
+    IF n = 0 THEN RETURN 'no_categories'; END IF;
+  END IF;
+  UPDATE access_request SET status = CASE WHEN p_approve THEN 'approved' ELSE 'rejected' END, decided_at = now()
+    WHERE request_id = p_request;
+  IF p_approve THEN
+    SELECT grant_id INTO g FROM access_grant WHERE patient_id = r.patient_id AND clinic_id = r.clinic_id AND revoked_at IS NULL;
+    IF g IS NULL THEN
+      INSERT INTO access_grant (patient_id, clinic_id, request_id, scope_mode)
+        VALUES (r.patient_id, r.clinic_id, r.request_id, 'selected') RETURNING grant_id INTO g;
+    END IF;
+    PERFORM maak_write_scope(g, p_categories);
+  END IF;
+  RETURN CASE WHEN p_approve THEN 'approved' ELSE 'rejected' END;
+END $$;
+
+-- The old two-argument form cannot say what is shared, so it may only reject.
+CREATE OR REPLACE FUNCTION maak_decide_request(p_request INTEGER, p_approve BOOLEAN) RETURNS TEXT
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+  SELECT maak_decide_request(p_request, p_approve, NULL::text[])
+$$;
+
+REVOKE ALL ON FUNCTION maak_write_scope(INTEGER, TEXT[]) FROM PUBLIC, maak_app;
+GRANT EXECUTE ON FUNCTION maak_grant_covers(INTEGER, TEXT, TEXT), maak_order_has_result(INTEGER),
+  maak_shared_visit_context(INTEGER), maak_set_grant_scope(INTEGER, TEXT[]),
+  maak_decide_request(INTEGER, BOOLEAN, TEXT[]) TO maak_app;

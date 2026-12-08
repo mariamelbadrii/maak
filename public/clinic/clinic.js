@@ -497,9 +497,15 @@ function showPassword(patient, login) {
 
 // ================================================================ PATIENT RECORD (the EMR)
 // The patient withdrew this (home) clinic's access to their profile: say so instead of "not recorded".
-const profileWithheld = (r) => !r.profile && !!r.patient.home_access_revoked_at && r.patient.home_clinic_id === ME.clinic.clinic_id;
-const profileBanner = (r, prof) => (profileWithheld(r)
-  ? html`<div class="msg neutral" role="note">${icon.lock}<div><b>${t('withheld.h')}</b> ${t('withheld.text')}</div></div>` : allergyBanner(prof));
+// Likewise when the patient shared other things with this clinic but not the profile: the allergies are
+// withheld, not "not recorded", and a prescriber must be told which.
+const homeWithheld = (r) => !r.profile && !!r.patient.home_access_revoked_at && r.patient.home_clinic_id === ME.clinic.clinic_id;
+const scopeWithheld = (r) => !r.profile && !homeWithheld(r) && r.access.via_grant && !(r.access.scope || []).includes('profile');
+const profileWithheld = (r) => homeWithheld(r) || scopeWithheld(r);
+const profileBanner = (r, prof) => (homeWithheld(r)
+  ? html`<div class="msg neutral" role="note">${icon.lock}<div><b>${t('withheld.h')}</b> ${t('withheld.text')}</div></div>`
+  : scopeWithheld(r) ? html`<div class="msg neutral" role="note">${icon.lock}<div><b>${t('withheld.scope.h')}</b> ${t('withheld.scope.text')}</div></div>`
+  : allergyBanner(prof));
 
 async function viewPatient(id) {
   const r = await api('GET', `/api/clinic/patients/${id}`);
@@ -521,7 +527,7 @@ async function viewPatient(id) {
         ${isDoctor() ? html`<a class="btn primary" href="#/consult/${p.patient_id}">${icon.stethoscope}${t('consult.new')}</a>` : ''}
       </div>
     </div>
-    ${shared ? msg('info', t('shared.explain')) : ''}
+    ${shared ? msg('info', t('shared.explain', { what: (r.access.scope || []).map((c) => t('scope.' + c)).join(t('list.sep')) })) : ''}
     ${profileBanner(r, prof)}
 
     <div class="record-grid">
@@ -539,7 +545,7 @@ async function viewPatient(id) {
       <aside aria-label="${t('patient.side')}">
         <section class="card" aria-labelledby="prof-h">
           <div class="row"><h2 id="prof-h" style="flex:1">${t('profile.h')}</h2>${!shared && !profileWithheld(r) ? html`<button class="btn small" type="button" id="prof-edit">${icon.edit}${t('edit')}</button>` : ''}</div>
-          ${profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('withheld.card')}</span></p>` : codedCard(prof, !shared && !!r.profile)}
+          ${profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t(homeWithheld(r) ? 'withheld.card' : 'withheld.scope.card')}</span></p>` : codedCard(prof, !shared && !!r.profile)}
           ${!isDoctor() && !profileWithheld(r) ? html`<p class="small muted lock-note">${icon.lock}<span>${t('profile.desk.note')}</span></p>` : ''}
           ${prof.updated_at ? html`<p class="small muted">${t('updated.by', { when: fmtStamp(prof.updated_at), who: prof.updated_by })}</p>` : ''}
         </section>
@@ -608,6 +614,7 @@ function visitCard(v) {
       ${v.diagnosis ? html`<dt>${t('c.diagnosis')}</dt><dd><b>${v.diagnosis}</b></dd>` : ''}
       ${v.treatment_plan ? html`<dt>${t('c.plan')}</dt><dd>${v.treatment_plan}</dd>` : ''}
     </dl>` : ''}
+    ${v.summary_withheld ? html`<p class="small muted lock-note">${icon.lock}<span>${t('withheld.summary')}</span></p>` : ''}
     ${v.shareable_summary ? html`<div class="summary"><div class="label">${icon.share}${t('c.summary')}</div><p>${v.shareable_summary}</p></div>` : ''}
     ${v.private_note ? html`<div class="private" style="margin-top:.7rem"><div class="label">${icon.lock}${t('c.private')}</div><p>${v.private_note}</p></div>` : ''}
     ${v.prescriptions.length ? rxTable(v.prescriptions) : ''}
