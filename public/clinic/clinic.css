@@ -105,7 +105,7 @@ ul.plain li:last-child { border-bottom: 0; }
 
 /* Round three §5: the order catalogue above the order lines */
 .ord-cat-g { margin: .4rem 0 .6rem; }
-.ord-cat-g h4 { margin: 0 0 .3rem; font-weight: 600; }
+.ord-cat-g .ord-cat-h { margin: 0 0 .3rem; font-weight: 600; }
 .ord-cat .tpl-pick .btn svg { width: 1em; height: 1em; margin-inline-end: .3em; vertical-align: -.12em; }
 .ord-cat-q { max-width: 28rem; }
 

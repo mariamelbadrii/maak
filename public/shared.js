@@ -25,6 +25,27 @@ export const pick = (en, ar) => (lang === 'ar' && ar ? ar : en || ar || '');
 export const LOCALE = () => (lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB');
 applyLang();
 
+// A wide table that scrolls sideways (phones) must be reachable by keyboard and named for screen readers.
+// Tables already marked up keep their own label; this only fills in the rest, and only when they really scroll.
+let tableTick = 0;
+const markScrollingTables = () => {
+  tableTick = 0;
+  for (const w of document.querySelectorAll('.table-wrap:not([tabindex])')) {
+    if (w.scrollWidth <= w.clientWidth + 1) continue;
+    const cap = w.querySelector('caption');
+    let h = w.previousElementSibling; while (h && !/^H[1-4]$/.test(h.tagName)) h = h.previousElementSibling;
+    const name = (cap || h || w.closest('section')?.querySelector('h2,h3') || {}).textContent;
+    w.tabIndex = 0; w.setAttribute('role', 'group');
+    if (name && name.trim()) w.setAttribute('aria-label', name.trim().replace(/\s+/g, ' '));
+  }
+};
+if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+  const watch = () => new MutationObserver(() => { if (!tableTick) tableTick = setTimeout(markScrollingTables, 60); })
+    .observe(document.body, { childList: true, subtree: true });
+  if (document.body) watch(); else document.addEventListener('DOMContentLoaded', watch);
+  addEventListener('resize', () => { if (!tableTick) tableTick = setTimeout(markScrollingTables, 150); });
+}
+
 // ---------------------------------------------------------------- session + API
 let TOKEN_KEY = 'maak.token';
 export function useSession(app) { TOKEN_KEY = `maak.token.${app}`; }

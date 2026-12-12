@@ -73,10 +73,10 @@ export const vitalsLine = (v) => (v ? html`<div class="vitals small" aria-label=
   <b>${t('vit.h')}:</b>
   ${v.bp_systolic ? html`<span>${t('vit.bp')} <b class="ltr">${v.bp_systolic}/${v.bp_diastolic || '?'}</b></span>` : ''}
   ${v.pulse ? html`<span>${t('vit.pulse')} <b>${v.pulse}</b></span>` : ''}
-  ${v.temp_c ? html`<span>${t('vit.temp')} <b>${v.temp_c} °C</b></span>` : ''}
-  ${v.weight_kg ? html`<span>${t('vit.weight')} <b>${v.weight_kg} kg</b></span>` : ''}
-  ${v.height_cm ? html`<span>${t('vit.height')} <b>${v.height_cm} cm</b></span>` : ''}
-  ${v.weight_kg && v.height_cm ? html`<span>BMI <b>${(v.weight_kg / ((v.height_cm / 100) ** 2)).toFixed(1)}</b></span>` : ''}
+  ${v.temp_c ? html`<span>${t('vit.temp')} <b><bdi>${v.temp_c} °C</bdi></b></span>` : ''}
+  ${v.weight_kg ? html`<span>${t('vit.weight')} <b>${v.weight_kg} ${t('unit.kg')}</b></span>` : ''}
+  ${v.height_cm ? html`<span>${t('vit.height')} <b>${v.height_cm} ${t('unit.cm')}</b></span>` : ''}
+  ${v.weight_kg && v.height_cm ? html`<span>${t('vit.bmi')} <b>${(v.weight_kg / ((v.height_cm / 100) ** 2)).toFixed(1)}</b></span>` : ''}
 </div>` : '');
 export const referralLines = (refs) => (refs && refs.length ? refs.map((r) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(r.specialty, r.specialty_ar)} — ${r.reason}</p>`) : '');
 
@@ -207,7 +207,7 @@ export function wireConsultExtras(form, orders0, favOrders = []) {
     if (cat.mine.length) groups.push(['mine', t('ord.cat.mine', { spec: pick(cat.specialty.label, cat.specialty.label_ar) }), cat.mine]);
     if (cat.general.length) groups.push(['general', t('ord.cat.general'), cat.general]);
     box.innerHTML = html`${groups.map(([g, h, list]) => html`<div role="group" aria-labelledby="oc-${g}" class="ord-cat-g">
-        <h4 id="oc-${g}" class="small">${h}</h4><div class="tpl-pick">${list.map((c, i) => catBtn(c, i, g))}</div></div>`)}
+        <p id="oc-${g}" class="small ord-cat-h">${h}</p><div class="tpl-pick">${list.map((c, i) => catBtn(c, i, g))}</div></div>`)}
       <div class="field ord-cat-q"><label for="oc-q">${t('ord.cat.search')}</label><input id="oc-q" type="search" maxlength="60"></div>
       <p class="hint">${t('ord.cat.hint')}</p>`;
     const lists = { mine: cat.mine, general: cat.general };
@@ -520,7 +520,7 @@ export async function viewReports(q) {
     C.main().innerHTML = html`${head}<p class="muted">${t('rep.range', { from: fmtDate(r.from), to: fmtDate(r.to) })}</p>
       <div class="stat-grid">${stat(money(r.total), t('rep.total.l'), '', icon.money, t('rep.total', { n: r.visits }))}
         ${stat(money(r.unpaid.amount), t('rep.unpaid.l'), '', icon.clock, t('rep.unpaid', { n: r.unpaid.n }))}</div>
-      ${r.days.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('rep.takings')}</caption>
+      ${r.days.length ? html`<div class="table-wrap" tabindex="0" role="region" aria-label="${t('rep.takings')}"><table class="data"><caption class="sr-only">${t('rep.takings')}</caption>
         <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('rep.visits')}</th><th scope="col">${t('fee.first')}</th><th scope="col">${t('fee.follow_up')}</th><th scope="col">${t('rep.sum')}</th></tr></thead>
         <tbody>${r.days.map((d) => html`<tr><td>${fmtDate(d.day)}</td><td class="num">${d.n}</td><td class="num">${money(d.first)}</td><td class="num">${money(d.follow_up)}</td><td class="num"><b>${money(d.total)}</b></td></tr>`)}</tbody></table></div>`
     : html`<div class="card empty">${t('rep.none')}</div>`}`.s;
@@ -530,7 +530,7 @@ export async function viewReports(q) {
       <div class="stat-grid">${stat(r.patients, t('rep.patients'), '', icon.users, t('ctx.period'))}
         ${stat(r.visits.length, t('rep.consults'), '', icon.stethoscope, t('ctx.period'))}
         ${Object.entries(r.by_doctor).map(([d, n]) => stat(n, d, '', icon.stethoscope, t('rep.consults')))}</div>
-      ${r.visits.length ? html`<div class="table-wrap"><table class="data"><caption class="sr-only">${t('rep.seen')}</caption>
+      ${r.visits.length ? html`<div class="table-wrap" tabindex="0" role="region" aria-label="${t('rep.seen')}"><table class="data"><caption class="sr-only">${t('rep.seen')}</caption>
         <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('doctor')}</th><th scope="col">${t('c.diagnosis')}</th></tr></thead>
         <tbody>${r.visits.map((v) => html`<tr><td>${fmtDate(v.visit_date)}</td><td><a href="#/patient/${v.patient_id}">${nameHtml(v.patient_name, v.patient_name_ar)}</a></td><td>${v.doctor_name}</td><td>${v.diagnosis || ''}</td></tr>`)}</tbody></table></div>`
     : html`<div class="card empty">${t('rep.none')}</div>`}`.s;
@@ -589,6 +589,9 @@ export async function viewConsultations(q) {
 const adminGuard = () => { if (C.isAdmin()) return true; C.main().innerHTML = msg('error', t('rep.adminonly')).s; return false; };
 const adminHead = (title, sub) => html`<div class="page-head"><div><p class="eyebrow">${t('nav.admin')}</p><h1>${title}</h1><p class="sub">${sub}</p></div></div>`;
 
+// A doctor's Arabic name lives on the doctor row; front-desk accounts have one name only.
+const staffName = (u) => { const d = u.role === 'doctor' ? ((ME().clinic && ME().clinic.doctors) || []).find((x) => x.name === u.display_name) : null; return nameHtml(u.display_name, d && d.name_ar); };
+
 export async function viewStaff() {
   C.setTitle(t('nav.staff'));
   if (!adminGuard()) return;
@@ -598,11 +601,11 @@ export async function viewStaff() {
     <section class="card" aria-labelledby="st-h">
       <div class="row"><h2 id="st-h" style="flex:1">${pick(s.clinic.name, s.clinic.name_ar)}</h2><button class="btn primary small" type="button" id="st-add">${icon.plus}${t('staff.add')}</button></div>
       <div class="table-wrap"><table class="data"><thead><tr><th scope="col">${t('name.full')}</th><th scope="col">${t('email')}</th><th scope="col">${t('ad.role')}</th><th scope="col">${t('status')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
-      <tbody>${s.staff.map((u) => html`<tr class="${u.deactivated_at ? 'dim' : ''}"><td>${u.display_name}${u.is_clinic_admin ? html` ${tag('active', t('staff.admin'))}` : ''}${u.specialty_id ? html`<div class="small muted">${specLabel(u.specialty_id)}</div>` : ''}</td>
+      <tbody>${s.staff.map((u) => html`<tr class="${u.deactivated_at ? 'dim' : ''}"><td>${staffName(u)}${u.is_clinic_admin ? html` ${tag('active', t('staff.admin'))}` : ''}${u.specialty_id ? html`<div class="small muted">${specLabel(u.specialty_id)}</div>` : ''}</td>
         <td class="ltr">${u.email}</td><td>${t(`role.${u.role}`)}</td>
         <td>${u.deactivated_at ? tag('cancelled', t('staff.off')) : tag('final', t('staff.on'), icon.check)}</td>
         <td>${u.user_id !== ME().user.user_id ? html`<div class="row" style="gap:.4rem">
-          <button type="button" class="btn small ${u.deactivated_at ? '' : 'danger'}" data-staff-active="${u.user_id}" data-on="${u.deactivated_at ? '1' : ''}">${t(u.deactivated_at ? 'staff.reactivate' : 'staff.deactivate')}<span class="sr-only"> — ${u.display_name}</span></button></div>`
+          <button type="button" class="btn small ${u.deactivated_at ? '' : 'danger'}" data-staff-active="${u.user_id}" data-on="${u.deactivated_at ? '1' : ''}">${t(u.deactivated_at ? 'staff.reactivate' : 'staff.deactivate')}<span class="sr-only"> — ${staffName(u)}</span></button></div>`
     : html`<span class="small muted">${t('staff.you')}</span>`}</td></tr>`)}</tbody></table></div>
       <p class="hint" style="margin-top:.6rem">${t('staff.hint')}</p>
     </section>

@@ -299,6 +299,13 @@ Beside that, **What you use most** is counted automatically from the doctor's ow
 
 **Added to a site in use, not by a reset.** `seed-season.js` runs once when the server starts (marker `season_2026_12` in `maak_meta`), and only on a demo install. It only inserts. It books only into free time: no overlap with any existing appointment of that doctor, and no second appointment for a patient on a day they already have one. It fills each session up to a target, so a doctor who is already busy gets fewer. It does not book patients who are on the front desk's call list. The marker records exactly which appointment, visit and patient ids it added. A local reset (`npm run reset`) applies it as part of the demo data.
 
+## Final polish (before submission)
+
+- **Arabic screens with English notes.** Doctors write in English; on an Arabic screen those notes now keep their own direction, so full stops, dashes and numbers stay where the doctor put them, while the text still lines up with the page. Weight and height units are translated (كجم, سم), and the BMI is labelled in Arabic.
+- **Staff list in Arabic.** The clinic administrator's staff page shows each doctor's Arabic name first.
+- **Keyboard and screen readers.** Every table that scrolls sideways on a phone can be reached with the keyboard and is named; each prescription table is named with its visit date; the test catalogue's group titles no longer skip a heading level. A full crawl of every screen (four roles, English and Arabic, phone and desktop) reports no accessibility violations.
+- **Tests.** The December browser test no longer depends on a password the earlier walk changes, so `npm run test:browser` passes in one run (53 checks).
+
 ## Route names in the brief
 
 `POST /api/me/password`, `PATCH /api/appointments/:id/move` and `GET /api/me/record.pdf` are accepted. They map to `/api/auth/password`, `PATCH /api/clinic/appointments/:id` and the printable record page (`/patient/record.html`, saved as PDF by the browser).

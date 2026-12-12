@@ -222,7 +222,7 @@ async function viewRecord() {
       ${o.urgent ? tag('overdue', t('ord.urgent'), icon.alert) : ''}
       ${o.type_code === 'operation' ? '' : o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}</div>
     <p class="small muted">${fmtDate(o.performed_on || o.ordered_on || o.v.visit_date)} · ${where(o.v)} · ${pick(o.v.doctor_name, o.v.doctor_name_ar)}</p>
-    ${o.has_result ? html`<div class="result ${o.result_abnormal ? 'abnormal' : ''}">${o.result_abnormal ? html`<b>${t('res.abnormal')}.</b> ` : ''}${o.result_value ? html`<b>${o.result_value}</b>` : ''}${o.result_report ? html`<div>${o.result_report}</div>` : ''}</div>` : ''}
+    ${o.has_result ? html`<div class="result ${o.result_abnormal ? 'abnormal' : ''}">${o.result_abnormal ? html`<b>${t('res.abnormal')}.</b> ` : ''}${o.result_value ? html`<b><bdi>${o.result_value}</bdi></b>` : ''}${o.result_report ? html`<div dir="auto">${o.result_report}</div>` : ''}</div>` : ''}
     ${mediaThumbs(o.media, { removable: true })}
     ${o.type_code !== 'operation' ? html`<div style="margin-top:.4rem">${attachButton(o.order_id, t('p.addresult'))}</div>` : ''}
   </div>`;
@@ -230,21 +230,21 @@ async function viewRecord() {
     <h3 id="pv${v.visit_id}">${fmtLong(v.visit_date)}</h3>
     <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${where(v)}</p>
     ${placeLinks(v, pick(v.clinic_name, v.clinic_name_ar))}
-    ${v.diagnosis ? html`<p style="margin-top:.5rem"><b>${t('c.diagnosis')}:</b> ${v.diagnosis}</p>` : ''}
-    ${v.shareable_summary ? html`<p style="margin-top:.4rem">${v.shareable_summary}</p>` : ''}
+    ${v.diagnosis ? html`<p style="margin-top:.5rem"><b>${t('c.diagnosis')}:</b> <bdi>${v.diagnosis}</bdi></p>` : ''}
+    ${v.shareable_summary ? html`<p style="margin-top:.4rem" dir="auto">${v.shareable_summary}</p>` : ''}
     ${vitalsP(v.vitals)}
-    ${v.treatment_plan ? html`<p style="margin-top:.4rem"><b>${t('c.plan')}:</b> ${v.treatment_plan}</p>` : ''}
+    ${v.treatment_plan ? html`<p style="margin-top:.4rem"><b>${t('c.plan')}:</b> <bdi>${v.treatment_plan}</bdi></p>` : ''}
     ${(v.prescriptions.length || (v.orders || []).length) ? html`<p class="chips" style="margin-top:.6rem">
       ${v.prescriptions.length ? html`<a class="tchip t-rx" href="${href('rx', S)}">${typeIcon('rx')}${t('p.n.rx', { n: v.prescriptions.length })}</a>` : ''}
       ${(v.orders || []).map((o) => html`<a class="tchip t-${typeKey(o.type_code)}" href="${href(groupOf(o.type_code), S)}">${typeIcon(o.type_code)}${o.name}</a>`)}</p>` : ''}
-    ${(v.referrals || []).map((x) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(x.specialty, x.specialty_ar)} — ${x.reason}</p>`)}
+    ${(v.referrals || []).map((x) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(x.specialty, x.specialty_ar)} — <bdi>${x.reason}</bdi></p>`)}
     ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}</p>` : ''}
   </article>`;
   const rxCard = (v) => html`<article class="card visit t-rx order" aria-labelledby="rx${v.visit_id}">
     <h3 id="rx${v.visit_id}">${fmtLong(v.visit_date)}</h3><p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)} · ${where(v)}</p>
-    <ul class="rx-list">${v.prescriptions.map((x) => html`<li><b>${x.drug}</b> ${x.dose ? html`— ${x.dose}` : ''}
-      <div class="small">${[x.route ? t(`route.${x.route}`) : '', x.frequency, x.duration].filter(Boolean).join(' · ')}</div>
-      ${x.instructions ? html`<div class="small muted">${x.instructions}</div>` : ''}</li>`)}</ul>
+    <ul class="rx-list">${v.prescriptions.map((x) => html`<li><b><bdi>${x.drug}</bdi></b> ${x.dose ? html`— <bdi>${x.dose}</bdi>` : ''}
+      <div class="small">${[x.route ? t(`route.${x.route}`) : '', x.frequency, x.duration].filter(Boolean).map((s, i) => html`${i ? ' · ' : ''}<bdi>${s}</bdi>`)}</div>
+      ${x.instructions ? html`<div class="small muted" dir="auto">${x.instructions}</div>` : ''}</li>`)}</ul>
     <button type="button" class="btn small" data-print="${v.visit_id}" style="margin-top:.6rem">${icon.print}${t('rx.print')}</button></article>`;
   view().innerHTML = html`
     <h1 class="sr-only">${t('p.tab.record')}</h1>
@@ -485,8 +485,8 @@ const grantCats = (c) => (c.scope_mode === 'all' || (c.scope_mode !== 'selected'
 
 const SCOPES = ['visits', 'prescriptions', 'orders', 'results', 'profile'];
 const vitalsP = (v) => (v ? html`<p class="small" style="margin-top:.5rem"><b>${t('vit.h')}:</b>
-  ${[v.bp_systolic ? `${t('vit.bp')} ${v.bp_systolic}/${v.bp_diastolic || '?'}` : '', v.pulse ? `${t('vit.pulse')} ${v.pulse}` : '', v.temp_c ? `${t('vit.temp')} ${v.temp_c} °C` : '',
-    v.weight_kg ? `${t('vit.weight')} ${v.weight_kg} kg` : ''].filter(Boolean).join(' · ')}</p>` : '');
+  ${[v.bp_systolic ? `${t('vit.bp')} ${v.bp_systolic}/${v.bp_diastolic || '?'}` : '', v.pulse ? `${t('vit.pulse')} ${v.pulse}` : '', v.temp_c ? `${t('vit.temp')} \u2066${v.temp_c} °C\u2069` : '',
+    v.weight_kg ? `${t('vit.weight')} ${v.weight_kg} ${t('unit.kg')}` : ''].filter(Boolean).join(' · ')}</p>` : '');
 
 // ================================================================ CLINICS: browse by specialty (US-9.3)
 async function viewClinics() {

@@ -51,7 +51,7 @@ async function signIn(page, role, email) {
 
   // ---- tablet and phone
   const pt = await ctx({ viewport: { width: 820, height: 1180 } });
-  await signIn(pt, 'patient', 'fatma.hassan@patient.example');
+  await signIn(pt, 'patient', 'nour.elsayed@patient.example');
   await pt.goto(B + '/patient/#/record'); await pt.waitForSelector('.rec-grid'); await noSideScroll(pt, 'tablet record');
   check(await pt.$eval('.tabs', (n) => getComputedStyle(n).position) === 'fixed', 'tablet: tab bar at the bottom');
   const pp = await ctx({ ...devices['iPhone 13'] });

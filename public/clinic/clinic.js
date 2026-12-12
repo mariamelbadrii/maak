@@ -619,18 +619,18 @@ function visitCard(v) {
     <p class="small muted">${pick(v.doctor_name, v.doctor_name_ar)}${v.doctor_specialty ? ` · ${pick(v.doctor_specialty, v.doctor_specialty_ar)}` : ''} · ${pick(v.clinic_name, v.clinic_name_ar)}</p>
     ${moreViews.vitalsLine(v.vitals)}
     ${v.has_clinical ? html`<dl class="kv clinical">
-      ${v.complaint ? html`<dt>${t('c.complaint')}</dt><dd>${v.complaint}</dd>` : ''}
-      ${v.examination ? html`<dt>${t('c.exam')}</dt><dd>${v.examination}</dd>` : ''}
-      ${v.diagnosis ? html`<dt>${t('c.diagnosis')}</dt><dd><b>${v.diagnosis}</b></dd>` : ''}
-      ${v.treatment_plan ? html`<dt>${t('c.plan')}</dt><dd>${v.treatment_plan}</dd>` : ''}
+      ${v.complaint ? html`<dt>${t('c.complaint')}</dt><dd dir="auto">${v.complaint}</dd>` : ''}
+      ${v.examination ? html`<dt>${t('c.exam')}</dt><dd dir="auto">${v.examination}</dd>` : ''}
+      ${v.diagnosis ? html`<dt>${t('c.diagnosis')}</dt><dd dir="auto"><b>${v.diagnosis}</b></dd>` : ''}
+      ${v.treatment_plan ? html`<dt>${t('c.plan')}</dt><dd dir="auto">${v.treatment_plan}</dd>` : ''}
     </dl>` : ''}
     ${v.summary_withheld ? html`<p class="small muted lock-note">${icon.lock}<span>${t('withheld.summary')}</span></p>` : ''}
-    ${v.shareable_summary ? html`<div class="summary"><div class="label">${icon.share}${t('c.summary')}</div><p>${v.shareable_summary}</p></div>` : ''}
-    ${v.private_note ? html`<div class="private" style="margin-top:.7rem"><div class="label">${icon.lock}${t('c.private')}</div><p>${v.private_note}</p></div>` : ''}
-    ${v.prescriptions.length ? rxTable(v.prescriptions) : ''}
+    ${v.shareable_summary ? html`<div class="summary"><div class="label">${icon.share}${t('c.summary')}</div><p dir="auto">${v.shareable_summary}</p></div>` : ''}
+    ${v.private_note ? html`<div class="private" style="margin-top:.7rem"><div class="label">${icon.lock}${t('c.private')}</div><p dir="auto">${v.private_note}</p></div>` : ''}
+    ${v.prescriptions.length ? rxTable(v.prescriptions, fmtDate(v.visit_date)) : ''}
     ${moreViews.ordersSection(v.orders, { own: !v.shared && v.status === 'final' })}
     ${moreViews.referralLines(v.referrals)}
-    ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}${v.follow_up_reason ? ` — ${v.follow_up_reason}` : ''}</p>` : ''}
+    ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}${v.follow_up_reason ? html` — <bdi>${v.follow_up_reason}</bdi>` : ''}</p>` : ''}
     ${!v.shared && isDoctor() ? html`<div class="row" style="margin-top:.8rem">
       ${v.status === 'draft' && v.doctor_id === ME.user.doctor_id ? html`<a class="btn small primary" href="#/visit/${v.visit_id}">${icon.edit}${t('draft.continue')}</a>` : ''}
       ${v.status === 'final' ? html`<button type="button" class="btn small" data-print="${v.visit_id}">${icon.print}${t('rx.print')}</button>` : ''}
@@ -638,7 +638,7 @@ function visitCard(v) {
   </article>`;
 }
 
-const rxTable = (rx) => html`<div class="table-wrap" style="margin-top:.8rem" tabindex="0" role="region" aria-label="${t('rx.h')}"><table class="data rx">
+const rxTable = (rx, when) => html`<div class="table-wrap" style="margin-top:.8rem" tabindex="0" role="region" aria-label="${t('rx.h')}${when ? ` — ${when}` : ''}"><table class="data rx">
   <caption class="cap">${icon.pill} ${t('rx.h')}</caption>
   <thead><tr><th scope="col">${t('rx.drug')}</th><th scope="col">${t('rx.dose')}</th><th scope="col">${t('rx.route')}</th><th scope="col">${t('rx.freq')}</th><th scope="col">${t('rx.duration')}</th><th scope="col">${t('rx.instr')}</th></tr></thead>
   <tbody>${rx.map((r) => html`<tr><td><b>${r.drug}</b></td><td>${r.dose || ''}</td><td>${r.route ? t(`route.${r.route}`) : ''}</td><td>${r.frequency || ''}</td><td>${r.duration || ''}</td><td>${r.instructions || ''}</td></tr>`)}</tbody></table></div>`;

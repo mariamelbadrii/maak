@@ -166,7 +166,7 @@ function watch(page, who) {
   await mp.goto(B + '/clinic/#/consult/3'); await mp.waitForSelector('#cf');
   // Round three §5: a family doctor sees the general tests and the search; the dermatologist (below) sees theirs first.
   await mp.waitForSelector('#oc-q');
-  check((await mp.$$eval('.ord-cat-g h4', (h) => h.map((x) => x.textContent))).join() === 'General', 'GP order catalogue groups');
+  check((await mp.$$eval('.ord-cat-g .ord-cat-h', (h) => h.map((x) => x.textContent))).join() === 'General', 'GP order catalogue groups');
   const tc = await browser.newContext(desk); const tp = await tc.newPage(); watch(tp, 'tamer');
   await signIn(tp, 'doctor', 'dr.tamer@nile-clinic.example');
   await tp.goto(B + '/clinic/#/consult/28'); await tp.waitForSelector('#oc-q');
