@@ -624,3 +624,57 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION maak_patient_has_login(INTEGER), maak_clinic_resets(), maak_clinic_approve_reset(INTEGER, TEXT) TO maak_app;
+
+-- ===================================================================== doctor preferences (December 2026)
+-- A doctor's own shortcuts: the usual appointment length, the usual follow-up interval, and the complaints,
+-- diagnoses, advice and medicines they reach for. Frequently used items are NOT stored: they are counted
+-- from the doctor's own finalised consultations each time, so they follow what the doctor actually does.
+CREATE TABLE IF NOT EXISTS doctor_preference (
+  doctor_id        INTEGER PRIMARY KEY REFERENCES doctor(doctor_id) ON DELETE CASCADE,
+  default_duration INTEGER NOT NULL DEFAULT 15 CHECK (default_duration IN (10, 15, 20, 30, 45, 60)),
+  follow_up_days   INTEGER CHECK (follow_up_days BETWEEN 1 AND 365),
+  complaints       TEXT[] NOT NULL DEFAULT '{}',
+  diagnoses        TEXT[] NOT NULL DEFAULT '{}',
+  advice           TEXT[] NOT NULL DEFAULT '{}',
+  medicines        JSONB NOT NULL DEFAULT '[]',     -- [{drug, dose, route, frequency, duration, instructions}]
+  show_frequent    BOOLEAN NOT NULL DEFAULT true,
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE doctor_preference ENABLE ROW LEVEL SECURITY;
+-- Colleagues at the same clinic read it (the front desk books with the doctor's usual length);
+-- only the doctor writes their own.
+DROP POLICY IF EXISTS pref_read ON doctor_preference;
+CREATE POLICY pref_read ON doctor_preference FOR SELECT TO maak_app
+  USING (maak_is_staff() AND EXISTS (SELECT 1 FROM doctor d WHERE d.doctor_id = doctor_preference.doctor_id AND d.clinic_id = maak_clinic()));
+DROP POLICY IF EXISTS pref_insert ON doctor_preference;
+CREATE POLICY pref_insert ON doctor_preference FOR INSERT TO maak_app WITH CHECK (maak_role() = 'doctor' AND doctor_id = maak_doctor());
+DROP POLICY IF EXISTS pref_update ON doctor_preference;
+CREATE POLICY pref_update ON doctor_preference FOR UPDATE TO maak_app
+  USING (maak_role() = 'doctor' AND doctor_id = maak_doctor()) WITH CHECK (maak_role() = 'doctor' AND doctor_id = maak_doctor());
+GRANT SELECT, INSERT, UPDATE ON doctor_preference TO maak_app;
+
+-- A specialty change is one change: the controlled id AND the old free-text column (still read by the
+-- platform administrator's lists), so nothing anywhere keeps showing the previous specialty.
+CREATE OR REPLACE FUNCTION maak_set_my_specialty(p_specialty INTEGER) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF maak_role() IS DISTINCT FROM 'doctor' THEN RETURN 'forbidden'; END IF;
+  IF p_specialty IS NOT NULL AND NOT EXISTS (SELECT 1 FROM specialty WHERE specialty_id = p_specialty) THEN RETURN 'not_found'; END IF;
+  UPDATE doctor SET specialty_id = p_specialty,
+                    specialty = (SELECT label FROM specialty WHERE specialty_id = p_specialty)
+    WHERE doctor_id = maak_doctor();
+  RETURN 'ok';
+END $$;
+-- Earlier changes left the free text behind; bring it in line once (idempotent).
+UPDATE doctor d SET specialty = s.label FROM specialty s WHERE s.specialty_id = d.specialty_id AND d.specialty IS DISTINCT FROM s.label;
+
+-- The clinic's pin on the map: the clinic administrator moves it (a solo doctor is their own administrator).
+CREATE OR REPLACE FUNCTION maak_set_clinic_location(p_lat NUMERIC, p_lng NUMERIC) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT maak_is_clinic_admin() THEN RETURN 'forbidden'; END IF;
+  IF (p_lat IS NULL) <> (p_lng IS NULL) OR p_lat NOT BETWEEN -90 AND 90 OR p_lng NOT BETWEEN -180 AND 180 THEN RETURN 'bad'; END IF;
+  UPDATE clinic SET lat = round(p_lat, 6), lng = round(p_lng, 6) WHERE clinic_id = maak_clinic();
+  RETURN 'ok';
+END $$;
+GRANT EXECUTE ON FUNCTION maak_set_my_specialty(INTEGER), maak_set_clinic_location(NUMERIC, NUMERIC) TO maak_app;

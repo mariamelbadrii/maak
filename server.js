@@ -20,6 +20,7 @@ const QRCode = require('qrcode');
 
 const dbm = require('./db');
 const { seed, STAFF, PATIENTS, PASSWORD } = require('./seed');
+const { topUpSeason } = require('./seed-season');
 const { loadReference, allergyMatches, ingredientList } = require('./reference-clinical');
 const auth = require('./auth');
 const explorer = require('./explorer');
@@ -250,7 +251,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
   async function visitsFor(t, where, params, shellsFor = null) {
     const visits = await t.all(`
       SELECT v.*, c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
-             d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
+             d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar, d.specialty_id AS doctor_specialty_id,
              vc.complaint, vc.examination, vc.diagnosis, vc.treatment_plan, pn.note AS private_note,
              (vc.visit_id IS NOT NULL) AS has_clinical
       FROM visit v JOIN clinic c ON c.clinic_id = v.clinic_id JOIN doctor d ON d.doctor_id = v.doctor_id LEFT JOIN specialty sp ON sp.specialty_id = d.specialty_id
@@ -265,7 +266,7 @@ function createApp(db, { demo = process.env.DEMO_ACCOUNTS !== '0' } = {}) {
       shells = (await t.all(`
         SELECT x.visit_id, @p::int AS patient_id, x.clinic_id, x.doctor_id, x.visit_date, 'final' AS status, NULL AS shareable_summary,
                c.name AS clinic_name, c.name_ar AS clinic_name_ar, c.phone AS clinic_phone, c.area AS clinic_area, c.address AS clinic_address, c.lat AS clinic_lat, c.lng AS clinic_lng,
-               d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar,
+               d.name AS doctor_name, d.name_ar AS doctor_name_ar, coalesce(sp.label, d.specialty) AS doctor_specialty, sp.label_ar AS doctor_specialty_ar, d.specialty_id AS doctor_specialty_id,
                false AS has_clinical, true AS summary_withheld
         FROM maak_shared_visit_context(@p) x JOIN clinic c ON c.clinic_id = x.clinic_id JOIN doctor d ON d.doctor_id = x.doctor_id
         LEFT JOIN specialty sp ON sp.specialty_id = d.specialty_id`, { p: shellsFor })).filter((v) => !seen.has(v.visit_id));
@@ -1328,6 +1329,12 @@ function getApp() {
       const loaded = await loadReference(db);
       if (loaded.length) console.log(`Reference data loaded: ${loaded.join(', ')}.`);
       if (await dbm.isEmpty(db)) { await seed(db); console.log('First run: loaded demo data.'); }
+      // December 2026 season data: added once to a running demo site, never by a reset (seed-season.js).
+      // A failure here rolls back (one transaction) and is logged; the site still starts.
+      try {
+        const season = await topUpSeason(db);
+        if (season) console.log(`Season top-up added: ${JSON.stringify(season)}.`);
+      } catch (e) { console.error(`Season top-up skipped: ${e.message}`); }
       return createApp(db);
     })();
     ready.catch(() => { ready = null; });

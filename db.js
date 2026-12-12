@@ -20,7 +20,7 @@ const SCHEMA_VERSION = '4';
 const ADDITIVE = fs.readFileSync(path.join(__dirname, 'schema-additive.sql'), 'utf8');
 
 // Every table any version created; dropped when the schema version changes (demo data is re-seeded).
-const ALL_TABLES = ['catalogue_specialty', 'order_catalogue', 'patient_allergy', 'patient_condition', 'patient_medication', 'drug_ref', 'condition_ref', 'allergen_ref', 'audit_event', 'password_reset', 'notification', 'grant_scope', 'appointment_change', 'doctor_block',
+const ALL_TABLES = ['doctor_preference', 'catalogue_specialty', 'order_catalogue', 'patient_allergy', 'patient_condition', 'patient_medication', 'drug_ref', 'condition_ref', 'allergen_ref', 'audit_event', 'password_reset', 'notification', 'grant_scope', 'appointment_change', 'doctor_block',
   'receipt', 'visit_charge', 'referral', 'visit_vitals', 'template_field', 'consult_template', 'order_attachment', 'order_result',
   'clinic_order', 'order_type', 'clinic_application', 'access_log', 'access_grant', 'access_request', 'code_attempt', 'access_code', 'follow_up',
   'follow_up_call', 'prescription', 'visit_private_note', 'visit_clinical', 'visit', 'appointment', 'user_session',

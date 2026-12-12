@@ -93,11 +93,38 @@ export async function recordPanel(el, patientId, types) {
 
 // ================================================================ consultation extras (template, vitals, orders, referral, fee)
 export async function consultExtras(v) {
-  const tpl = await api('GET', '/api/templates').catch(() => null);
+  const [tpl, pr] = await Promise.all([api('GET', '/api/templates').catch(() => null), api('GET', '/api/clinic/me/preferences').catch(() => null)]);
+  // My shortcuts: what I chose on my preferences page, then (if I allow it) what I use most, without repeats.
+  const P = pr ? pr.prefs : null, F = pr && pr.prefs.show_frequent ? pr.frequent : null;
+  const uniq = (a) => [...new Set(a.filter(Boolean))];
+  const sc = P ? {
+    complaints: uniq([...P.complaints, ...(F ? F.complaints.map((x) => x.text) : [])]).slice(0, 12),
+    diagnoses: uniq([...P.diagnoses, ...(F ? F.diagnoses.map((x) => x.text) : [])]).slice(0, 12),
+    advice: P.advice.slice(0, 12),
+  } : null;
+  const meds = [];
+  if (P) for (const m of [...P.medicines, ...(F ? F.medicines : [])]) if (!meds.some((x) => x.drug === m.drug && (x.dose || '') === (m.dose || ''))) meds.push(m);
+  meds.splice(10);
+  const ords = F ? F.orders.slice(0, 8) : [];
+  const scRow = (label, target, kind, items) => (items.length ? html`<div role="group" aria-label="${label}" class="sc-row">
+      <div class="small" style="font-weight:600">${label} <span class="muted">→ ${t(`tpl.to.${target}`)}</span></div>
+      <div class="tpl-pick">${items.map((o) => html`<button type="button" class="btn small" data-tpl="${target}" data-kind="${kind}">${o}</button>`)}</div></div>` : '');
+  const anyShortcut = sc && (sc.complaints.length || sc.diagnoses.length || sc.advice.length || meds.length || ords.length);
   const vt = (v && v.vitals) || {};
   const ref = v && v.referrals && v.referrals[0];
   const opts = (f) => (pick(f.options, f.options_ar) || '').split('\n').filter(Boolean);
   return {
+    meds, ords, followUpDays: P ? P.follow_up_days : null,
+    shortcuts: anyShortcut ? html`<details class="card shortcuts" open><summary><b>${t('sc.h')}</b></summary>
+      <p class="hint">${t('sc.hint')} <a href="#/prefs" class="sc-edit">${t('sc.edit.long')}</a></p>
+      ${scRow(t('pref.complaints'), 'complaint', 'multi', sc.complaints)}
+      ${scRow(t('pref.diagnoses'), 'diagnosis', 'pick', sc.diagnoses)}
+      ${scRow(t('pref.advice'), 'treatment_plan', 'multi', sc.advice)}
+      ${meds.length ? html`<div role="group" aria-label="${t('pref.meds')}" class="sc-row"><div class="small" style="font-weight:600">${t('pref.meds')} <span class="muted">→ ${t('rx.h')}</span></div>
+        <div class="tpl-pick">${meds.map((m, i) => html`<button type="button" class="btn small" data-rxfav="${i}">${icon.pill}${m.drug}${m.dose ? ` ${m.dose}` : ''}</button>`)}</div></div>` : ''}
+      ${ords.length ? html`<div role="group" aria-label="${t('pref.orders')}" class="sc-row"><div class="small" style="font-weight:600">${t('pref.orders')} <span class="muted">→ ${t('ord.h')}</span></div>
+        <div class="tpl-pick">${ords.map((o, i) => html`<button type="button" class="btn small" data-ordfav="${i}">${typeIcon(o.type_code)}${o.name}${o.body_site ? ` — ${o.body_site}` : ''}</button>`)}</div></div>` : ''}
+    </details>` : '',
     template: tpl && tpl.fields.length ? html`<details class="card" open><summary><b>${t('tpl.h', { name: pick(tpl.name, tpl.name_ar) })}</b></summary>
       <p class="hint">${t('tpl.hint')}</p>
       ${tpl.fields.map((f) => html`<div role="group" aria-label="${pick(f.label, f.label_ar)}" style="margin-top:.6rem">
@@ -131,7 +158,7 @@ export async function consultExtras(v) {
     orders0: (v && v.orders) || [],
   };
 }
-export function wireConsultExtras(form, orders0) {
+export function wireConsultExtras(form, orders0, favOrders = []) {
   const rows = $('#ord-rows', form);
   const renumber = () => $$('.order-row', rows).forEach((row, i) => {
     row.setAttribute('aria-label', t('ord.line', { n: i + 1 }));
@@ -192,6 +219,14 @@ export function wireConsultExtras(form, orders0) {
       onPick: (c) => { if (c.free_text) { const row = addRow({ name: c.free_text }); row.querySelector('[name=type_code]').focus(); } else fromCat(c); q.value = ''; },
     });
   }).catch(() => { /* typing an order still works */ });
+  // A frequent order: one tap adds the line, as the doctor usually writes it.
+  $$('[data-ordfav]', form).forEach((b) => {
+    b.onclick = () => {
+      const o = favOrders[Number(b.dataset.ordfav)]; if (!o) return;
+      addRow({ type_code: o.type_code, name: o.name, body_site: o.body_site || '' });
+      b.setAttribute('aria-pressed', 'true'); toast(t('tpl.added', { text: o.name }));
+    };
+  });
   // Template: a click writes the option into its field (pick = replace a matching line, multi = add).
   $$('[data-tpl]', form).forEach((b) => {
     b.onclick = () => {
@@ -623,8 +658,92 @@ export async function viewClinicProfile() {
         <div class="field"><label for="cp-o">${t('cp.opens')}</label><input id="cp-o" name="opens_at" type="time" step="900" value="${c.opens_at || ''}"></div>
         <div class="field"><label for="cp-c">${t('cp.closes')}</label><input id="cp-c" name="closes_at" type="time" step="900" value="${c.closes_at || ''}"></div>
       </div><p class="hint">${t('cp.hours.hint')}</p></fieldset>
-      <div id="cpf-err"></div><div><button class="btn primary" type="submit">${t('save')}</button></div></form>`.s;
-  $('#cpf').onsubmit = async (ev) => { ev.preventDefault(); try { await api('PUT', '/api/clinic/profile', formData(ev.target)); toast(t('saved')); await C.reloadMe(); } catch (e) { showError($('#cpf-err'), e); } };
+      <div id="cpf-err"></div><div><button class="btn primary" type="submit">${t('save')}</button></div></form>
+    <section class="card stack" style="max-width:52rem;margin-top:1rem" aria-labelledby="loc-h">
+      <h2 id="loc-h">${icon.pin}${t('loc.h')}</h2>
+      <p class="hint">${t('loc.hint')}</p>
+      <form id="loc-find" class="row loc-find" role="search"><label class="sr-only" for="loc-q">${t('loc.search')}</label>
+        <input id="loc-q" type="search" placeholder="${t('loc.search.ph')}" autocomplete="off"><button class="btn" type="submit">${icon.search}${t('loc.search')}</button>
+        <button class="btn" type="button" id="loc-me">${icon.pin}${t('loc.mine')}</button></form>
+      <div id="loc-res" aria-live="polite"></div>
+      <div id="loc-map" class="loc-map" role="application" aria-label="${t('loc.map')}"></div>
+      <form id="loc-f" class="stack" novalidate>
+        <div class="grid2">
+          <div class="field"><label for="loc-lat">${t('loc.lat')}</label><input id="loc-lat" name="lat" type="number" step="0.000001" min="-90" max="90" dir="ltr" value="${c.lat ?? ''}"></div>
+          <div class="field"><label for="loc-lng">${t('loc.lng')}</label><input id="loc-lng" name="lng" type="number" step="0.000001" min="-180" max="180" dir="ltr" value="${c.lng ?? ''}"></div>
+        </div>
+        <div id="loc-err"></div>
+        <div class="row"><button class="btn primary" type="submit">${icon.check}${t('loc.save')}</button>
+          <a class="btn ghost" id="loc-open" target="_blank" rel="noopener" href="#">${t('loc.open')}</a></div>
+      </form>
+    </section>`.s;
+  $('#cpf').onsubmit = async (ev) => { ev.preventDefault(); try { await api('PUT', '/api/clinic/profile', formData(ev.target)); toast(t('saved')); await C.reloadMe(); C.rerender(); } catch (e) { showError($('#cpf-err'), e); } };
+  locationPicker(c);
+}
+
+// The clinic's pin: drag it, click the map, search an address, or use this device's location. The map is
+// OpenStreetMap through Leaflet, served from this app (free; no key). The two number fields are the same
+// value for anyone who cannot use a map.
+let leafletLoading;
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (!leafletLoading) {
+    leafletLoading = new Promise((resolve, reject) => {
+      const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = '/vendor/leaflet/leaflet.css'; document.head.append(css);
+      const js = document.createElement('script'); js.src = '/vendor/leaflet/leaflet.js'; js.onload = () => resolve(window.L); js.onerror = reject; document.head.append(js);
+    });
+  }
+  return leafletLoading;
+}
+function locationPicker(c) {
+  const lat = $('#loc-lat'), lng = $('#loc-lng');
+  const CAIRO = [30.0444, 31.2357];
+  const openLink = () => { $('#loc-open').href = lat.value && lng.value ? `https://www.openstreetmap.org/?mlat=${lat.value}&mlon=${lng.value}#map=17/${lat.value}/${lng.value}` : 'https://www.openstreetmap.org/'; };
+  openLink();
+  let map, pin;
+  const put = (la, ln, { pan = true } = {}) => {
+    lat.value = Number(la).toFixed(6); lng.value = Number(ln).toFixed(6); openLink();
+    if (!map) return;
+    if (!pin) { pin = window.L.marker([la, ln], { draggable: true, keyboard: true, title: t('loc.pin') }).addTo(map); pin.on('dragend', () => { const p = pin.getLatLng(); put(p.lat, p.lng, { pan: false }); }); }
+    else pin.setLatLng([la, ln]);
+    if (pan) map.setView([la, ln], Math.max(map.getZoom(), 16));
+  };
+  loadLeaflet().then((L) => {
+    if (!$('#loc-map')) return;
+    L.Icon.Default.imagePath = '/vendor/leaflet/images/';
+    const start = c.lat != null && c.lng != null ? [Number(c.lat), Number(c.lng)] : CAIRO;
+    map = L.map('loc-map', { scrollWheelZoom: false }).setView(start, c.lat != null ? 16 : 11);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+    if (c.lat != null && c.lng != null) put(c.lat, c.lng, { pan: false });
+    map.on('click', (e) => put(e.latlng.lat, e.latlng.lng, { pan: false }));
+  }).catch(() => { $('#loc-map').innerHTML = msg('warn', t('loc.nomap')).s; });
+  const typed = () => { if (lat.value && lng.value) put(lat.value, lng.value); };
+  lat.onchange = typed; lng.onchange = typed;
+  $('#loc-me').onclick = () => {
+    if (!navigator.geolocation) { toast(t('loc.nogeo')); return; }
+    navigator.geolocation.getCurrentPosition((p) => put(p.coords.latitude, p.coords.longitude), () => toast(t('loc.nogeo')), { enableHighAccuracy: true, timeout: 10000 });
+  };
+  // Address search: OpenStreetMap's free geocoder, asked only when the administrator presses Search.
+  $('#loc-find').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const q = $('#loc-q').value.trim(); const out = $('#loc-res');
+    if (q.length < 3) return;
+    out.innerHTML = html`<p class="small muted">${t('loading')}</p>`.s;
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=eg&accept-language=${lang}&q=${encodeURIComponent(q)}`);
+      const list = res.ok ? await res.json() : [];
+      out.innerHTML = list.length ? html`<ul class="pick-list">${list.map((x, i) => html`<li><button type="button" class="btn small" data-loc="${i}">${t('choose')}</button> <span class="small">${x.display_name}</span></li>`)}</ul>`.s
+        : html`<p class="small muted">${t('loc.none')}</p>`.s;
+      $$('[data-loc]', out).forEach((b) => { b.onclick = () => { const x = list[Number(b.dataset.loc)]; put(Number(x.lat), Number(x.lon)); out.innerHTML = ''; toast(t('loc.moved')); }; });
+    } catch { out.innerHTML = msg('warn', t('loc.searchfail')).s; }
+  };
+  $('#loc-f').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const body = { lat: lat.value === '' ? null : Number(lat.value), lng: lng.value === '' ? null : Number(lng.value) };
+      await api('PUT', '/api/clinic/location', body); toast(t('loc.saved')); await C.reloadMe();
+    } catch (e) { showError($('#loc-err'), e); }
+  };
 }
 
 // A doctor's own details (from the account menu): specialty from the controlled list (US-9.2).
@@ -634,10 +753,110 @@ export async function viewMe() {
   C.main().innerHTML = html`<div class="page-head"><div><h1>${t('set.me')}</h1><p class="sub">${t('sub.me')}</p></div></div>
     <section class="card stack" style="max-width:40rem">
       ${C.isDoctor() ? html`<form id="mef" class="stack"><div class="field"><label for="me-spec">${t('set.myspec')}</label><select id="me-spec" name="specialty_id">${specOptions(s.me && s.me.specialty_id)}</select></div>
+        <p class="hint">${t('set.myspec.hint')}</p>
         <div><button class="btn primary" type="submit">${t('save')}</button></div></form>` : ''}
       <p class="small muted">${t('me.role', { role: t(`role.${ME().user.role}`) })}${C.isAdmin() ? ` · ${t('staff.admin')}` : ''}</p>
+      ${C.isDoctor() ? html`<p><a class="btn" href="#/prefs">${icon.settings}${t('nav.prefs')}</a></p>` : ''}
     </section>`.s;
-  if ($('#mef')) $('#mef').onsubmit = async (ev) => { ev.preventDefault(); try { await api('PUT', '/api/clinic/me/specialty', formData(ev.target)); toast(t('saved')); await C.reloadMe(); } catch (e) { toast(e.message); } };
+  // A new specialty shows everywhere at once: the side bar and account menu are drawn again from the
+  // fresh account, and the template, order list and patients' clinic search read it from the server.
+  if ($('#mef')) $('#mef').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await api('PUT', '/api/clinic/me/specialty', formData(ev.target));
+      await C.reloadMe(); C.rerender();
+      toast(r && r.label ? t('set.myspec.done', { spec: pick(r.label, r.label_ar) }) : t('saved'));
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// ================================================================ my preferences (doctors)
+const linesOf = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
+export async function viewPrefs() {
+  C.setTitle(t('nav.prefs'));
+  if (!C.isDoctor()) { C.main().innerHTML = msg('error', t('consult.doctoronly')).s; return; }
+  const { prefs: p, frequent: f, durations } = await api('GET', '/api/clinic/me/preferences');
+  const medLine = (m) => [m.drug, m.dose, m.frequency, m.duration].filter(Boolean).join(' · ');
+  const freqList = (rows, label, kind) => html`<div class="freq"><h3>${label}</h3>${rows.length ? html`<ol class="freq-list">${rows.map((r, i) => html`<li>
+      <span class="freq-text">${kind === 'med' ? medLine(r) : kind === 'ord' ? `${r.name}${r.body_site ? ` — ${r.body_site}` : ''}` : r.text}</span>
+      <span class="count" aria-label="${t('pref.times', { n: r.n })}">×${r.n}</span>
+      ${kind === 'ord' ? '' : html`<button type="button" class="btn small" data-keep="${kind}" data-i="${i}">${icon.plus}${t('pref.keep')}<span class="sr-only"> ${kind === 'med' ? r.drug : r.text}</span></button>`}</li>`)}</ol>` : html`<p class="small muted">${t('pref.freq.none')}</p>`}</div>`;
+  C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.prefs')}</h1><p class="sub">${t('sub.prefs')}</p></div></div>
+    <div class="prefs-grid">
+    <form id="prf" class="card stack" novalidate>
+      <h2>${icon.settings}${t('pref.mine')}</h2>
+      <div class="grid2">
+        <div class="field"><label for="pr-dur">${t('pref.duration')}</label><select id="pr-dur" name="default_duration">${durations.map((m) => html`<option value="${m}" ${p.default_duration === m ? raw('selected') : ''}>${m} ${t('min')}</option>`)}</select>
+          <span class="hint">${t('pref.duration.hint')}</span></div>
+        <div class="field"><label for="pr-fu">${t('pref.fu')}</label><select id="pr-fu" name="follow_up_days"><option value="">${t('pref.fu.none')}</option>
+          ${[3, 5, 7, 10, 14, 21, 30, 60, 90, 180].map((d) => html`<option value="${d}" ${p.follow_up_days === d ? raw('selected') : ''}>${t('pref.days', { n: d })}</option>`)}</select>
+          <span class="hint">${t('pref.fu.hint')}</span></div>
+      </div>
+      <div class="field"><label for="pr-c">${t('pref.complaints')}</label><textarea id="pr-c" name="complaints" rows="5" aria-describedby="pr-lines">${p.complaints.join('\n')}</textarea></div>
+      <div class="field"><label for="pr-dx">${t('pref.diagnoses')}</label><textarea id="pr-dx" name="diagnoses" rows="5" aria-describedby="pr-lines">${p.diagnoses.join('\n')}</textarea></div>
+      <div class="field"><label for="pr-a">${t('pref.advice')}</label><textarea id="pr-a" name="advice" rows="4" aria-describedby="pr-lines">${p.advice.join('\n')}</textarea></div>
+      <p class="hint" id="pr-lines">${t('pref.lines')}</p>
+      <fieldset><legend>${t('pref.meds')}</legend><p class="hint">${t('pref.meds.hint')}</p>
+        <ul class="plain pref-meds" id="pr-meds">${p.medicines.map((m, i) => html`<li class="row"><span style="flex:1">${medLine(m)}</span><button type="button" class="btn small ghost" data-delmed="${i}">${icon.trash}<span class="sr-only">${t('pref.remove', { what: m.drug })}</span></button></li>`)}</ul>
+        <div class="grid3 pref-med-add">
+          <div class="field"><label for="pm-d">${t('rx.drug')}</label><input id="pm-d" type="text" maxlength="160"></div>
+          <div class="field"><label for="pm-dose">${t('rx.dose')}</label><input id="pm-dose" type="text" maxlength="80"></div>
+          <div class="field"><label for="pm-f">${t('rx.freq')}</label><input id="pm-f" type="text" maxlength="80"></div>
+          <div class="field"><label for="pm-du">${t('rx.duration')}</label><input id="pm-du" type="text" maxlength="80"></div>
+        </div>
+        <div><button type="button" class="btn small" id="pm-add">${icon.plus}${t('pref.meds.add')}</button></div>
+      </fieldset>
+      <label class="check"><input type="checkbox" name="show_frequent" ${p.show_frequent ? raw('checked') : ''}> ${t('pref.showfreq')}</label>
+      <div id="prf-err"></div>
+      <div><button class="btn primary" type="submit">${icon.check}${t('save')}</button></div>
+    </form>
+    <section class="card stack" aria-labelledby="freq-h">
+      <h2 id="freq-h">${icon.chart}${t('pref.freq.h')}</h2>
+      <p class="hint">${t('pref.freq.hint', { n: f.visits })}</p>
+      ${f.durations.length || f.follow_up_days ? html`<p class="small">${f.durations.length ? t('pref.freq.dur', { n: f.durations[0].minutes }) : ''}${f.follow_up_days ? ` ${t('pref.freq.fu', { n: f.follow_up_days })}` : ''}
+        <button type="button" class="btn small" id="use-usual">${t('pref.use')}</button></p>` : ''}
+      ${freqList(f.complaints, t('pref.complaints'), 'c')}
+      ${freqList(f.diagnoses, t('pref.diagnoses'), 'dx')}
+      ${freqList(f.medicines, t('pref.meds'), 'med')}
+      ${freqList(f.orders, t('pref.orders'), 'ord')}
+    </section>
+    </div>`.s;
+  let meds = p.medicines.slice();
+  const drawMeds = () => {
+    $('#pr-meds').innerHTML = html`${meds.map((m, i) => html`<li class="row"><span style="flex:1">${medLine(m)}</span><button type="button" class="btn small ghost" data-delmed="${i}">${icon.trash}<span class="sr-only">${t('pref.remove', { what: m.drug })}</span></button></li>`)}`.s;
+    $$('[data-delmed]').forEach((b) => { b.onclick = () => { meds.splice(Number(b.dataset.delmed), 1); drawMeds(); $('#pm-d').focus(); }; });
+  };
+  drawMeds();
+  $('#pm-add').onclick = () => {
+    const drug = $('#pm-d').value.trim(); if (!drug) { $('#pm-d').focus(); return; }
+    meds.push({ drug, dose: $('#pm-dose').value.trim(), frequency: $('#pm-f').value.trim(), duration: $('#pm-du').value.trim() });
+    ['#pm-d', '#pm-dose', '#pm-f', '#pm-du'].forEach((x) => { $(x).value = ''; });
+    drawMeds(); $('#pm-d').focus();
+  };
+  const addLine = (sel, text) => { const el = $(sel); const cur = linesOf(el.value); if (!cur.includes(text)) el.value = [...cur, text].join('\n'); };
+  $$('[data-keep]').forEach((b) => {
+    b.onclick = () => {
+      const i = Number(b.dataset.i);
+      if (b.dataset.keep === 'c') addLine('#pr-c', f.complaints[i].text);
+      if (b.dataset.keep === 'dx') addLine('#pr-dx', f.diagnoses[i].text);
+      if (b.dataset.keep === 'med') { const m = f.medicines[i]; if (!meds.some((x) => x.drug === m.drug && x.dose === m.dose)) meds.push({ drug: m.drug, dose: m.dose, route: m.route, frequency: m.frequency, duration: m.duration, instructions: m.instructions }); drawMeds(); }
+      b.disabled = true; toast(t('pref.kept'));
+    };
+  });
+  if ($('#use-usual')) $('#use-usual').onclick = () => {
+    if (f.durations.length && durations.includes(f.durations[0].minutes)) $('#pr-dur').value = String(f.durations[0].minutes);
+    if (f.follow_up_days && $(`#pr-fu option[value="${f.follow_up_days}"]`)) $('#pr-fu').value = String(f.follow_up_days);
+    toast(t('pref.used'));
+  };
+  $('#prf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const x = formData(ev.target);
+    try {
+      await api('PUT', '/api/clinic/me/preferences', { default_duration: Number(x.default_duration), follow_up_days: x.follow_up_days ? Number(x.follow_up_days) : null,
+        complaints: linesOf(x.complaints), diagnoses: linesOf(x.diagnoses), advice: linesOf(x.advice), medicines: meds, show_frequent: $('[name=show_frequent]').checked });
+      toast(t('saved'));
+    } catch (e) { showError($('#prf-err'), e); }
+  };
 }
 function showLogin(login) {
   openDialog({

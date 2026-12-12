@@ -547,4 +547,4 @@ async function growDemo(t, ctx) {
 
 function addDaysStr(ymd, n) { const [y, m, d] = ymd.split('-').map(Number); const x = new Date(Date.UTC(y, m - 1, d + n)); return x.toISOString().slice(0, 10); }
 
-module.exports = { growDemo, demoPatients, rng };
+module.exports = { growDemo, demoPatients, rng, CONSULTS, ROTA, MEN, WOMEN, BOYS, GIRLS, FAMILY };

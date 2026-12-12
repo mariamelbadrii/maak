@@ -18,7 +18,7 @@ const isAdmin = () => !!(ME && ME.clinic_admin);
 // Doctor: clinical. Front desk: administrative. Clinic administrator: business, as its own section.
 const NAV = {
   doctor: [['home', 'grid', 'nav.home'], ['today', 'calendar', 'nav.today'], ['patients', 'users', 'nav.mypatients'],
-    ['consultations', 'stethoscope', 'nav.consults'], ['results', 'flask', 'nav.myresults'], ['followups', 'phone', 'nav.myfollowups'], ['access', 'key', 'nav.access']],
+    ['consultations', 'stethoscope', 'nav.consults'], ['prefs', 'settings', 'nav.prefs'], ['results', 'flask', 'nav.myresults'], ['followups', 'phone', 'nav.myfollowups'], ['access', 'key', 'nav.access']],
   assistant: [['home', 'grid', 'nav.home'], ['today', 'calendar', 'nav.today'], ['patients', 'users', 'nav.patients'], ['checkin', 'walk', 'nav.checkin'],
     ['fees', 'receipt', 'nav.fees.desk'], ['followups', 'phone', 'nav.calls'], ['access', 'key', 'nav.requests'], ['results', 'file', 'nav.paper']],
   admin: [['staff', 'users', 'nav.staff'], ['fees-setup', 'money', 'nav.feesetup'], ['reports', 'chart', 'nav.reports.takings'], ['clinic', 'settings', 'nav.clinicprofile']],
@@ -34,7 +34,7 @@ const myName = () => {
   return doc ? pick(doc.name, doc.name_ar) : ME.user.display_name;
 };
 more.init({ myName, isAdmin, main: () => $('#main'), me: () => ME, route: () => route(), setTitle: (s) => setTitle(s), isDoctor,
-  reloadMe: async () => { ME = await api('GET', '/api/auth/me'); }, refreshBell });
+  reloadMe: async () => { ME = await api('GET', '/api/auth/me'); }, rerender: () => showApp(), refreshBell });
 async function refreshBell() {
   try { const n = await api('GET', '/api/me/notifications'); const b = $('.bell'); if (b) b.outerHTML = bellButton(n.unread).s; } catch { /* ignore */ }
 }
@@ -159,6 +159,7 @@ async function route() {
     else if (parts[0] === 'fees-setup') await more.viewFeesSetup();
     else if (parts[0] === 'clinic') await more.viewClinicProfile();
     else if (parts[0] === 'me') await more.viewMe();
+    else if (parts[0] === 'prefs') await more.viewPrefs();
     else if (parts[0] === 'notifications') { await more.viewNotifications(); refreshBell(); }
     else if (parts[0] === 'today') await viewToday(q.get('date') || ymd());
     else if (parts[0] === 'patients' && parts[1] === 'new') await viewRegister();
@@ -353,6 +354,14 @@ function bookDialog({ date = ymd(), walkIn = false, appointment = null, patient 
     $('#isnew', dlg).onchange = (e) => { $('#newp', dlg).hidden = !e.target.checked; if (e.target.checked) $('#np-name', dlg).focus(); };
   }
 
+  // A new booking takes the chosen doctor's usual appointment length (their own preference).
+  if (!a && !walkIn) {
+    api('GET', '/api/clinic/doctor-durations').then((mins) => {
+      const set = () => { const m = mins[$('#bd', dlg).value]; const sel = $('#bdur', dlg); if (m && sel && !sel.dataset.touched) sel.value = String(m); };
+      $('#bdur', dlg).addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+      $('#bd', dlg).addEventListener('change', set); set();
+    }).catch(() => { /* 15 minutes stays */ });
+  }
   $('#bf', dlg).onsubmit = async (ev) => {
     ev.preventDefault();
     const f = formData($('#bf', dlg));
@@ -780,6 +789,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
     ${profileBanner(r, prof)}
     ${prof.current_medications ? html`<div class="msg neutral" role="note" style="margin-top:.6rem">${icon.pill}<div><b>${t('profile.meds')}:</b> ${prof.current_medications}</div></div>` : ''}
     <form id="cf" class="stack consult" novalidate style="margin-top:1rem">
+      ${ex.shortcuts}
       ${ex.template}
       <div class="grid2"><div class="field"><label for="c-date">${t('c.date')}</label><input id="c-date" name="visit_date" type="date" max="${ymd()}" value="${v ? v.visit_date : ymd()}"></div></div>
       ${ex.vitals}
@@ -809,7 +819,7 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
       <fieldset><legend>${t('c.followup')}</legend>
         <div class="grid2">
           <div class="field"><label for="c-fu">${t('c.followup.date')}</label><input id="c-fu" name="follow_up_due" type="date" min="${addDays(ymd(), 1)}" value="${v?.follow_up_due || ''}" aria-describedby="c-fu-h">
-            <div class="row" style="gap:.4rem;margin-top:.3rem" role="group" aria-label="${t('c.followup.quick')}">${[[7, '1w'], [14, '2w'], [30, '1m'], [90, '3m']].map(([d, k]) => html`<button type="button" class="btn small" data-fu="${d}">${t(`fu.in.${k}`)}</button>`)}</div>
+            <div class="row" style="gap:.4rem;margin-top:.3rem" role="group" aria-label="${t('c.followup.quick')}">${ex.followUpDays ? html`<button type="button" class="btn small primary-soft" data-fu="${ex.followUpDays}">${t('fu.in.usual', { n: ex.followUpDays })}</button>` : ''}${[[7, '1w'], [14, '2w'], [30, '1m'], [90, '3m']].filter(([d]) => d !== ex.followUpDays).map(([d, k]) => html`<button type="button" class="btn small" data-fu="${d}">${t(`fu.in.${k}`)}</button>`)}</div>
             <span class="hint" id="c-fu-h">${t('c.followup.hint')}</span></div>
           <div class="field"><label for="c-fur">${t('c.followup.reason')}</label><input id="c-fur" name="follow_up_reason" type="text" maxlength="200" value="${v?.follow_up_reason || ''}"></div>
         </div>
@@ -871,10 +881,22 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
   };
   rx.forEach((x) => addRow(x));
   $('#rx-add').onclick = () => addRow().querySelector('input').focus();
+  // A favourite or frequent medicine: one tap fills a prescription line (the doctor still checks the dose).
+  $$('[data-rxfav]').forEach((b) => {
+    b.onclick = () => {
+      const m = ex.meds[Number(b.dataset.rxfav)];
+      const blank = $$('.rx-row', rows).find((row) => !row.querySelector('[name=drug]').value.trim());
+      if (blank) blank.remove();
+      const row = addRow({ drug: m.drug, dose: m.dose, route: m.route, frequency: m.frequency, duration: m.duration, instructions: m.instructions });
+      b.setAttribute('aria-pressed', 'true');
+      toast(t('tpl.added', { text: m.drug }));
+      row.querySelector('[name=dose]').focus();
+    };
+  });
   $$('[data-fu]').forEach((b) => { b.onclick = () => { $('#c-fu').value = addDays($('#c-date').value || ymd(), Number(b.dataset.fu)); }; });
 
   const form = $('#cf');
-  moreViews.wireConsultExtras(form, ex.orders0);
+  moreViews.wireConsultExtras(form, ex.orders0, ex.ords);
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const finalise = !!(ev.submitter && ev.submitter.value === 'final');

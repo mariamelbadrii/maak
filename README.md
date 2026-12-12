@@ -34,6 +34,11 @@ Every account uses the password **`Maak#2026`**. The sign-in pages also list the
 | Sara Adel | `reception@rawda-hospital.example` | Front desk | Rawda Specialised Hospital |
 | Dr. Amr Shalaby, Dr. Nermeen Fouad | `dr.amr@`, `dr.nermeen@` … `rawda-hospital.example` | Doctors, internal medicine | Rawda Specialised Hospital |
 | Dr. Yasser Hamdy, Dr. Heba Lotfy | `dr.yasser@`, `dr.heba@` … `rawda-hospital.example` | Doctors, cardiology | Rawda Specialised Hospital |
+| Dr. Laila Sabry, Dr. Omar Hegazy | `dr.laila@`, `dr.omar@` … `nile-clinic.example` | Doctors: dentistry, neurology (from December) | Nile Family Clinic |
+| Dr. Ayman Zaki, Dr. Rania Kamal, Dr. Sameh Fawzy | `dr.ayman@`, `dr.rania@`, `dr.sameh@` … `rawda-hospital.example` | Doctors: orthopaedics, ophthalmology, ENT | Rawda Specialised Hospital |
+| Dr. Nada Rashed (administrator), Dr. Hazem Fathallah, Mai Adel | `dr.nada@`, `dr.hazem@`, `mai@` … `lotus-dental.example` | Dentists; front desk | Lotus Dental Centre (Zamalek) |
+| Dr. Ingy Farag (administrator), Sara Nabil | `dr.ingy@`, `sara@` … `nefertari-skin.example` | Dermatologist; front desk | Nefertari Skin Clinic (Dokki) |
+| Dr. Mostafa Ghoneim (administrator), Yara Samy | `dr.mostafa@`, `yara@` … `cairo-neuro.example` | Neurologist; front desk | Cairo Neuro Clinic (Mohandessin) |
 | Ahmed Samir | `ahmed.samir@patient.example` | Patient | Already shared with Shams |
 | Fatma Hassan | `fatma.hassan@patient.example` | Patient | Has an overdue follow-up |
 | Youssef, Nour, Mahmoud, Salma | `youssef.ibrahim@`, `nour.elsayed@`, `mahmoud.abdelrahman@`, `salma.mostafa@` … `patient.example` | Patients | |
@@ -271,6 +276,29 @@ All schema changes are in `schema-additive.sql`, guarded, with `SCHEMA_VERSION` 
 
 The fix-failing evidence from the first fix still stands. Without it, the old code returned `{"email":"rana.consent@patient.example","password":"…"}` to a clinic holding results-only consent.
 
+## December: screens for every size, doctor preferences, more specialties, the season's data
+
+**The patient app on any screen.** On a phone it is one column with the tab bar at the bottom, and each filter row in *My record* is a single line that scrolls sideways, so the record starts on the first screen. On a tablet (from 768 px) the column widens and visits sit two to a row. On a computer (from 1024 px) the tabs become a side bar beside the content and the cards fill the width. Nothing scrolls sideways at any width, in English or Arabic.
+
+**My record: two filters that combine.** Above the record sit two rows: **Type** (everything, visits, prescriptions, lab tests, imaging, ECG and echo, operations) and **Specialty** (each specialty that has seen the patient, with a count). Choose one of each, for example *Imaging · Dentistry*. Both are kept in the address (`#/record?f=imaging&s=14`), so a reload keeps them, and one link clears both. The specialty comes from the doctor's current specialty, so it follows a change (below).
+
+**My preferences (doctors).** A new page in the doctor's menu, beside Consultations. The doctor sets, once:
+- the usual appointment length (new bookings with them start at it; the front desk can still change it);
+- the usual follow-up interval (offered first among the follow-up buttons);
+- common complaints and symptoms, common diagnoses, usual advice, and favourite medicines.
+
+Beside that, **What you use most** is counted automatically from the doctor's own finalised consultations of the last year: their most frequent complaints, diagnoses, medicines (with dose and frequency) and tests, plus their usual appointment length and follow-up. *Keep* adds any of these to the doctor's own list. On the consultation screen, **My shortcuts** puts both together (own list first, no repeats): a tap writes a complaint, diagnosis or plan into its field, adds a prescription line or adds a test. Everything stays editable, and Ma'ak still never suggests a dose: a favourite medicine is the doctor's own line, and the doctor checks it for each patient. Preferences are one row per doctor (`doctor_preference`). Row Level Security lets only that doctor write it; colleagues at the same clinic read only the appointment length, for booking.
+
+**A specialty change shows everywhere.** Saving a new specialty under *My details* now redraws the side bar and the account menu at once. The consultation template, the tests offered first, the label on the patient's record and the patient's clinic search all read the specialty from the database, so they follow immediately. The old free-text specialty column is updated in the same database function, so the platform administrator's lists follow too.
+
+**The clinic on the map.** *Clinic profile* has a map (OpenStreetMap through Leaflet, served from this app: free, no key). The clinic administrator drags the pin, clicks the map, searches an address or uses the device's location, then saves. Latitude and longitude are also plain fields, for anyone who cannot use a map. Patients see the new pin and directions straight away. Only the clinic administrator can move it; a solo doctor is their own clinic's administrator.
+
+**More specialties and doctors.** Templates for dentistry, neurology, orthopaedics, ophthalmology and ENT. Nile gains a dentist and a neurologist; Rawda gains orthopaedics, ophthalmology and ENT. Three new clinics join: a dental centre with two dentists, a skin clinic and a neurology clinic, each with a front desk (accounts above).
+
+**The season's data.** Finished consultations on every working day from 1 December, with prescriptions, some tests, vital signs and fees. Today's queue for the new doctors. Bookings to 15 January, busiest in December. Ahmed, Fatma, Nour and Salma each have a story with the new specialists (for example, Ahmed's toothache with the dentist and the root-canal visit booked for 22 December).
+
+**Added to a site in use, not by a reset.** `seed-season.js` runs once when the server starts (marker `season_2026_12` in `maak_meta`), and only on a demo install. It only inserts. It books only into free time: no overlap with any existing appointment of that doctor, and no second appointment for a patient on a day they already have one. It fills each session up to a target, so a doctor who is already busy gets fewer. It does not book patients who are on the front desk's call list. The marker records exactly which appointment, visit and patient ids it added. A local reset (`npm run reset`) applies it as part of the demo data.
+
 ## Route names in the brief
 
 `POST /api/me/password`, `PATCH /api/appointments/:id/move` and `GET /api/me/record.pdf` are accepted. They map to `/api/auth/password`, `PATCH /api/clinic/appointments/:id` and the printable record page (`/patient/record.html`, saved as PDF by the browser).
@@ -470,7 +498,15 @@ Optional: to hide the demo-account buttons, set `DEMO_ACCOUNTS=0`.
   - A reset link works once, expires, and signs out every session.
   - Also tested: drug warnings, fees and receipts, notifications, the clinic administrator adding and deactivating staff, appointment history, and the audit trail being append-only.
 
-**Browser and accessibility:** `npm run test:browser` runs `test/browser-journey.js` and `test/browser-v4.js`.
+**December tests** (`Dec 1`–`Dec 4` in `test/access.test.js`):
+- **Preferences.** A doctor saves their own (trimmed, without repeats; a length from the list only). The front desk reads the usual length for booking but cannot read or write anyone's lists. At the database, Dr. Karim can neither change Dr. Mona's row nor insert one for another doctor. Another clinic's desk sees none of Nile's.
+- **Specialty.** Dr. Karim changes to neurology: his account, the old text column, his template, his order list, the patients' clinic search and the label on Fatma's record all follow; an unknown specialty is refused, and the front desk cannot set one.
+- **Location.** Only the clinic administrator moves the pin; patients see the new place; impossible or half coordinates are refused.
+- **Season data.** Recorded as done; a second start adds nothing and changes no row; nothing it booked overlaps another appointment of the same doctor; the new doctors sign in to their specialty's template; hundreds of December consultations and bookings weeks ahead.
+
+On a copy of the live database's shape (seeded by the previous release, plus a booking standing in for one the instructor made), starting this release added the season and left every earlier appointment byte-for-byte unchanged (same checksum); a restart added nothing.
+
+**Browser and accessibility:** `npm run test:browser` runs `test/browser-journey.js`, `test/browser-v4.js` and `test/browser-dec.js` (the December screens: patient app on desktop, tablet and phone, the two record filters, preferences, consultation shortcuts, the map, a specialty change, Arabic on a desktop; each scanned with axe-core for WCAG 2.2 AA).
 
 The second script walks the version 4 demo:
 
@@ -518,6 +554,9 @@ Not done: a session with a real screen-reader user. Automated tools and the chec
 
 ## Known limitations
 
+- **Map tiles and address search need the internet.** The map is OpenStreetMap's free tile service and the address search is OpenStreetMap's free geocoder (Nominatim), asked only when the administrator presses Search. Both are for light use under OpenStreetMap's usage policies. Without them, the latitude and longitude fields still work.
+- **"What you use most" counts exact text.** Two complaints written differently count separately. It reads the doctor's own finalised consultations only, never anyone else's.
+- **Season bookings that pass.** The season data was written on the day it was added. A booking from it whose day has passed stays *booked* until the front desk marks it, as it would in a real clinic.
 - **Images are stored in the database** (`BYTEA`, 3 MB each, reduced on the phone before upload). That suits a demo; a real deployment would use object storage.
 - **Password reset.** There is no mail server. The reset link is shown on screen and labelled "in production this is emailed". This works only while demo accounts are enabled. It is never offered for admin or examiner accounts. The link works once, for 30 minutes, and resetting signs out every session. Someone who cannot use their email asks an administrator, who authorises with the reference they read out and never sees the password or link.
 - **PDF.** "Download my record" opens a printable page; the browser's "Save as PDF" makes the file. This keeps Arabic text shaped correctly without a server-side PDF library.
@@ -546,6 +585,8 @@ seed-reference.js     specialties, order types, consultation templates
 seed/media/           generated demo images (scripts/make-demo-media.js); not real patients
 explorer.js           /db read-only explorer with "run as user"
 seed.js, time.js      fictional demo data; clinic-time date helpers
+seed-season.js        December season: new specialties, doctors and clinics, consultations and bookings (added once, additively)
+public/vendor/leaflet Leaflet 1.9.4 (BSD-2-Clause), self-hosted for the clinic map
 api/index.js          Vercel serverless entry point (vercel.json routes to it)
 public/shared.*       design system (colours, type, components), i18n engine, helpers
 public/i18n.js        English and Arabic interface text

@@ -1146,7 +1146,7 @@ test('R3 §5: specialty decides what is shown first, never what may be ordered; 
 test('R3 §4: the demo clinic has the cases the brief asks for', async () => {
   const n = async (sql) => (await db.get(sql)).n;
   assert.ok(await n('SELECT count(*)::int AS n FROM patient WHERE home_clinic_id = 1') >= 65);
-  assert.equal(await n('SELECT count(*)::int AS n FROM doctor WHERE clinic_id = 1'), 5);
+  assert.equal(await n('SELECT count(*)::int AS n FROM doctor WHERE clinic_id = 1'), 7, 'five doctors, and from December a dentist and a neurologist');
   assert.ok(await n("SELECT count(*)::int AS n FROM user_account WHERE clinic_id = 1 AND role = 'assistant'") >= 2);
   assert.equal(await n("SELECT count(*)::int AS n FROM patient WHERE name = 'Mohamed Ali'"), 2);
   assert.ok(await n('SELECT count(*)::int AS n FROM (SELECT phone FROM patient GROUP BY phone HAVING count(*) > 1) x') >= 1);
@@ -1158,4 +1158,97 @@ test('R3 §4: the demo clinic has the cases the brief asks for', async () => {
   assert.ok(await n(`SELECT count(*)::int AS n FROM follow_up WHERE due_date < '${ymd()}' AND status IN ('open', 'no_answer')`) >= 1);
   assert.ok(await n("SELECT count(*)::int AS n FROM follow_up WHERE status = 'rebooked'") >= 1);
   assert.ok(await n('SELECT count(*)::int AS n FROM visit_charge WHERE NOT paid') >= 5);
+});
+
+// ================================================================ December 2026: preferences, specialty, location, season data
+test('Dec 1: a doctor keeps their own preferences; colleagues read only the usual length; nobody writes another doctor’s', async () => {
+  const mona = await login(MONA), karim = await login('dr.karim@nile-clinic.example'), nadia = await login(NADIA);
+  const save = await call('PUT', '/api/clinic/me/preferences', { token: mona, body: { default_duration: 20, follow_up_days: 10, complaints: ['Fever', 'Fever', ' Cough '],
+    diagnoses: ['URTI'], advice: ['Fluids'], medicines: [{ drug: 'Paracetamol', dose: '500 mg', frequency: 'Every 6 hours' }, { dose: 'no drug: dropped' }] } });
+  assert.equal(save.status, 200, save.text);
+  assert.deepEqual(save.body.complaints, ['Fever', 'Cough'], 'trimmed and without repeats');
+  assert.equal(save.body.medicines.length, 1);
+  const got = (await call('GET', '/api/clinic/me/preferences', { token: mona })).body;
+  assert.equal(got.prefs.default_duration, 20);
+  assert.ok(got.frequent.visits > 10 && got.frequent.complaints.length > 0 && got.frequent.medicines.length > 0, 'frequent entries are counted from her own visits');
+  assert.equal((await call('PUT', '/api/clinic/me/preferences', { token: mona, body: { default_duration: 17 } })).status, 400, 'a length from the list only');
+  // The front desk books with it, but cannot read or write anyone's lists.
+  assert.equal((await call('GET', '/api/clinic/doctor-durations', { token: nadia })).body['1'], 20);
+  assert.equal((await call('GET', '/api/clinic/me/preferences', { token: nadia })).status, 403);
+  assert.equal((await call('PUT', '/api/clinic/me/preferences', { token: nadia, body: { default_duration: 30 } })).status, 403);
+  // Karim's own preferences are separate; at the database he cannot change Mona's row or insert one for her.
+  assert.equal((await call('GET', '/api/clinic/me/preferences', { token: karim })).body.prefs.default_duration, 15);
+  const kid = await uidOf('dr.karim@nile-clinic.example');
+  await db.as(kid, async (t) => {
+    assert.equal((await t.run('UPDATE doctor_preference SET default_duration = 60 WHERE doctor_id = 1')).rowCount || 0, 0);
+  });
+  await assert.rejects(db.as(kid, (t) => t.run('INSERT INTO doctor_preference (doctor_id, default_duration) VALUES (8, 60)')), 'RLS refuses a row for another doctor');
+  // Another clinic's front desk sees nothing of Nile's.
+  const samar = await login(SAMAR);
+  assert.equal((await call('GET', '/api/clinic/doctor-durations', { token: samar })).body['1'], undefined);
+  assert.equal((await db.get('SELECT default_duration FROM doctor_preference WHERE doctor_id = 1')).default_duration, 20);
+});
+
+test('Dec 2: a specialty change shows everywhere at once', async () => {
+  const karim = await login('dr.karim@nile-clinic.example');
+  const neuro = (await db.get("SELECT specialty_id FROM specialty WHERE code = 'neurology'")).specialty_id;
+  const im = (await db.get("SELECT specialty_id FROM specialty WHERE code = 'internal_medicine'")).specialty_id;
+  const r = await call('PUT', '/api/clinic/me/specialty', { token: karim, body: { specialty_id: neuro } });
+  assert.equal(r.status, 200); assert.equal(r.body.label, 'Neurology');
+  const me = (await call('GET', '/api/auth/me', { token: karim })).body;
+  assert.equal(me.clinic.doctors.find((d) => d.doctor_id === 2).specialty_id, neuro, 'the account (side bar) has it');
+  assert.equal(me.clinic.doctors.find((d) => d.doctor_id === 2).specialty, 'Neurology', 'the old text column follows');
+  assert.equal((await call('GET', '/api/templates', { token: karim })).body.name, 'Neurology consultation', 'his consultation template');
+  assert.equal((await call('GET', '/api/ref/orders/suggested', { token: karim })).body.specialty.code, 'neurology', 'his order list');
+  const clinics = (await call('GET', `/api/clinics?specialty=${neuro}`, { token: await login(FATMA) })).body;
+  assert.ok(clinics.find((c) => c.clinic_id === 1).doctors.some((d) => d.name === 'Dr. Karim Adel' && d.specialty === 'Neurology'), 'patients find him under it');
+  const rec = (await call('GET', '/api/me/record', { token: await login(FATMA) })).body;
+  assert.ok(rec.visits.filter((v) => v.doctor_id === 2).every((v) => v.doctor_specialty === 'Neurology' && v.doctor_specialty_id === neuro), 'and the patient record labels');
+  assert.equal((await call('PUT', '/api/clinic/me/specialty', { token: karim, body: { specialty_id: 99999 } })).status, 400);
+  assert.equal((await call('PUT', '/api/clinic/me/specialty', { token: await login(NADIA), body: { specialty_id: neuro } })).status, 403);
+  assert.equal((await call('PUT', '/api/clinic/me/specialty', { token: karim, body: { specialty_id: im } })).status, 200);
+});
+
+test('Dec 3: only the clinic administrator moves the clinic’s pin, and patients see it', async () => {
+  const mona = await login(MONA);
+  const before = await db.get('SELECT lat, lng FROM clinic WHERE clinic_id = 1');
+  const r = await call('PUT', '/api/clinic/location', { token: mona, body: { lat: 29.9601234, lng: 31.2701234 } });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(Number(r.body.lat), 29.960123);
+  const seen = (await call('GET', '/api/clinics', { token: await login(FATMA) })).body.find((c) => c.clinic_id === 1);
+  assert.equal(Number(seen.lat), 29.960123);
+  for (const who of ['dr.karim@nile-clinic.example', NADIA]) {
+    assert.equal((await call('PUT', '/api/clinic/location', { token: await login(who), body: { lat: 1, lng: 1 } })).status, 403, `${who} is not the administrator`);
+  }
+  assert.equal((await call('PUT', '/api/clinic/location', { token: mona, body: { lat: 95, lng: 31 } })).status, 400);
+  assert.equal((await call('PUT', '/api/clinic/location', { token: mona, body: { lat: 30 } })).status, 400, 'both or neither');
+  await call('PUT', '/api/clinic/location', { token: mona, body: { lat: Number(before.lat), lng: Number(before.lng) } });
+});
+
+test('Dec 4: the season top-up is additive, runs once, and never double-books', async () => {
+  const { topUpSeason, MARK } = require('../seed-season');
+  assert.ok(await db.get('SELECT 1 AS x FROM maak_meta WHERE key = @k', { k: MARK }), 'recorded as done');
+  const before = await db.get(`SELECT count(*)::int AS n, md5(string_agg(a::text, '|' ORDER BY appointment_id)) AS h FROM appointment a`);
+  assert.equal(await topUpSeason(db), null, 'a second start adds nothing');
+  assert.deepEqual(await db.get(`SELECT count(*)::int AS n, md5(string_agg(a::text, '|' ORDER BY appointment_id)) AS h FROM appointment a`), before);
+  // Nothing the top-up booked overlaps another appointment of the same doctor (walk-ins queue, so they are left out).
+  const [lo, hi] = JSON.parse((await db.get('SELECT value FROM maak_meta WHERE key = @k', { k: MARK })).value).appointment_ids;
+  assert.ok(hi - lo > 300, 'hundreds of appointments added');
+  const clash = await db.get(`SELECT count(*)::int AS n FROM appointment a JOIN appointment b ON a.doctor_id = b.doctor_id AND a.appointment_id <> b.appointment_id
+    WHERE b.appointment_id BETWEEN ${lo} AND ${hi} AND NOT a.is_walk_in AND NOT b.is_walk_in
+      AND a.status <> 'cancelled' AND b.status <> 'cancelled' AND substr(a.starts_at, 1, 10) = substr(b.starts_at, 1, 10)
+      AND a.starts_at::timestamp < b.starts_at::timestamp + make_interval(mins => b.duration_min)
+      AND b.starts_at::timestamp < a.starts_at::timestamp + make_interval(mins => a.duration_min)`);
+  assert.equal(clash.n, 0);
+  // The new specialties have doctors with logins, templates and patients' visits.
+  for (const [email, tpl] of [['dr.laila@nile-clinic.example', 'Dental consultation'], ['dr.mostafa@cairo-neuro.example', 'Neurology consultation'],
+    ['dr.ingy@nefertari-skin.example', 'Dermatology consultation'], ['dr.ayman@rawda-hospital.example', 'Orthopaedic consultation']]) {
+    const tok = await login(email);
+    assert.equal((await call('GET', '/api/templates', { token: tok })).body.name, tpl, email);
+  }
+  const dec = await db.get(`SELECT count(*)::int AS n FROM visit WHERE visit_date >= '2026-12-01' AND visit_date < @t`, { t: ymd() });
+  if (ymd() > '2026-12-05') assert.ok(dec.n > 50, 'December consultations');
+  assert.ok((await db.get(`SELECT count(*)::int AS n FROM appointment WHERE status = 'booked' AND starts_at > @t`, { t: `${addDays(ymd(), 14)}` })).n > 50, 'bookings weeks ahead');
+  // The new clinics' administrators are their solo doctors.
+  assert.equal((await db.get("SELECT is_clinic_admin FROM user_account WHERE email = 'dr.nada@lotus-dental.example'")).is_clinic_admin, true);
 });

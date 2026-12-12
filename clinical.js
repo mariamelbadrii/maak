@@ -393,7 +393,7 @@ module.exports = function register(ctx) {
 
   // ================================================================ the clinic manages itself (US-7.4, US-9.1, US-9.2)
   route('get', '/api/clinic/settings', STAFF_ROLES, 'My clinic: profile, working hours, specialty, fees, whether I am its administrator, and (for the administrator) its staff.', async (req, t) => {
-    const c = await t.get(`SELECT clinic_id, name, name_ar, area, address, phone, facility_type, opens_at, closes_at, specialty_id, fee_first, fee_follow_up
+    const c = await t.get(`SELECT clinic_id, name, name_ar, area, address, phone, facility_type, opens_at, closes_at, specialty_id, fee_first, fee_follow_up, lat, lng
                            FROM clinic WHERE clinic_id = @c`, { c: req.user.clinic_id });
     const admin = (await t.get('SELECT maak_is_clinic_admin() AS a')).a;
     const me = req.user.doctor_id ? await t.get('SELECT specialty_id, syndicate_no FROM doctor WHERE doctor_id = @d', { d: req.user.doctor_id }) : null;
@@ -430,8 +430,79 @@ module.exports = function register(ctx) {
     if (r !== 'ok') throw new HttpError(403, 'Only the clinic’s administrator can change this', { code: 'clinic_admin', ar: 'يغيّر هذا مسؤول العيادة فقط' });
   });
 
-  route('put', '/api/clinic/me/specialty', ['doctor'], 'Set my own specialty from the controlled list.', async (req, t) => {
-    await t.get('SELECT maak_set_my_specialty(@s) AS r', { s: id((req.body || {}).specialty_id) || null });
+  route('put', '/api/clinic/me/specialty', ['doctor'], 'Set my own specialty from the controlled list. Everything that shows it (side bar, template, order list, the patient’s clinic search) reads it live.', async (req, t) => {
+    const r = (await t.get('SELECT maak_set_my_specialty(@s) AS r', { s: id((req.body || {}).specialty_id) || null })).r;
+    if (r === 'not_found') throw bad('Choose a specialty from the list', 'اختر تخصصًا من القائمة');
+    if (r !== 'ok') throw new HttpError(403, 'Only a doctor sets their own specialty', { code: 'forbidden', ar: 'يحدد الطبيب تخصصه بنفسه' });
+    return t.get(`SELECT d.specialty_id, s.label, s.label_ar FROM doctor d LEFT JOIN specialty s ON s.specialty_id = d.specialty_id WHERE d.doctor_id = @d`, { d: req.user.doctor_id });
+  });
+
+  // ================================================================ my preferences (December 2026)
+  // What a doctor sets once (usual appointment length, usual follow-up, favourite complaints, diagnoses,
+  // advice, medicines) and what the system notices on its own (the doctor's most used entries, counted
+  // from their own finalised consultations). Both feed the consultation screen as one-tap shortcuts.
+  const DURATIONS = [10, 15, 20, 30, 45, 60];
+  const PREF_DEFAULT = { default_duration: 15, follow_up_days: null, complaints: [], diagnoses: [], advice: [], medicines: [], show_frequent: true };
+  const prefsOf = async (t, doctorId) => ({ ...PREF_DEFAULT, ...((await t.get('SELECT * FROM doctor_preference WHERE doctor_id = @d', { d: doctorId })) || {}) });
+  async function frequentFor(t, doctorId) {
+    const top = (sql) => t.all(sql, { d: doctorId });
+    // Only finalised consultations count, and only the last 365 days, so the list follows current habits.
+    const recent = `v.doctor_id = @d AND v.status = 'final' AND v.visit_date >= (CURRENT_DATE - 365)::text`;
+    return {
+      complaints: await top(`SELECT c.complaint AS text, count(*)::int AS n FROM visit v JOIN visit_clinical c ON c.visit_id = v.visit_id
+                             WHERE ${recent} AND coalesce(c.complaint, '') <> '' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 8`),
+      diagnoses: await top(`SELECT c.diagnosis AS text, count(*)::int AS n FROM visit v JOIN visit_clinical c ON c.visit_id = v.visit_id
+                            WHERE ${recent} AND coalesce(c.diagnosis, '') <> '' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 8`),
+      medicines: await top(`SELECT x.drug, x.dose, x.route, x.frequency, x.duration, max(x.instructions) AS instructions, count(*)::int AS n
+                            FROM visit v JOIN prescription x ON x.visit_id = v.visit_id WHERE ${recent}
+                            GROUP BY x.drug, x.dose, x.route, x.frequency, x.duration ORDER BY n DESC, x.drug LIMIT 8`),
+      orders: await top(`SELECT o.type_code, o.name, o.body_site, count(*)::int AS n FROM visit v JOIN clinic_order o ON o.visit_id = v.visit_id
+                         WHERE ${recent} GROUP BY 1, 2, 3 ORDER BY 4 DESC, 2 LIMIT 8`),
+      follow_up_days: (await t.get(`SELECT mode() WITHIN GROUP (ORDER BY (f.due_date::date - v.visit_date::date)) AS d
+                                    FROM visit v JOIN follow_up f ON f.visit_id = v.visit_id WHERE ${recent}`, { d: doctorId }))?.d || null,
+      durations: await top(`SELECT a.duration_min AS minutes, count(*)::int AS n FROM appointment a
+                            WHERE a.doctor_id = @d AND a.status = 'completed' GROUP BY 1 ORDER BY 2 DESC LIMIT 3`),
+      visits: (await t.get(`SELECT count(*)::int AS n FROM visit v WHERE ${recent}`, { d: doctorId })).n,
+    };
+  }
+  route('get', '/api/clinic/me/preferences', ['doctor'], 'My preferences and the entries I use most (counted from my own finalised consultations of the last year).', async (req, t) => {
+    const prefs = await prefsOf(t, req.user.doctor_id);
+    return { prefs, frequent: await frequentFor(t, req.user.doctor_id), durations: DURATIONS };
+  });
+  const lines = (v, max = 20, len = 200) => [...new Set((Array.isArray(v) ? v : String(v || '').split('\n')).map((x) => str(x, len)).filter(Boolean))].slice(0, max);
+  route('put', '/api/clinic/me/preferences', ['doctor'], 'Save my preferences {default_duration, follow_up_days, complaints[], diagnoses[], advice[], medicines[], show_frequent}.', async (req, t) => {
+    const b = req.body || {};
+    const dur = Number(b.default_duration);
+    if (!DURATIONS.includes(dur)) throw bad('Choose an appointment length from the list', 'اختر مدة الموعد من القائمة');
+    const fu = b.follow_up_days === '' || b.follow_up_days == null ? null : Number(b.follow_up_days);
+    if (fu !== null && !(Number.isInteger(fu) && fu >= 1 && fu <= 365)) throw bad('Follow-up is between 1 and 365 days', 'المتابعة بين يوم و365 يومًا');
+    const meds = (Array.isArray(b.medicines) ? b.medicines : []).slice(0, 20).map((m) => ({
+      drug: str(m && m.drug, 160), dose: str(m && m.dose, 80), route: str(m && m.route, 40), frequency: str(m && m.frequency, 80),
+      duration: str(m && m.duration, 80), instructions: str(m && m.instructions, 200) })).filter((m) => m.drug);
+    const row = { d: req.user.doctor_id, dur, fu, c: JSON.stringify(lines(b.complaints)), dx: JSON.stringify(lines(b.diagnoses)),
+      a: JSON.stringify(lines(b.advice, 20, 300)), m: JSON.stringify(meds), sf: b.show_frequent !== false };
+    await t.run(`INSERT INTO doctor_preference (doctor_id, default_duration, follow_up_days, complaints, diagnoses, advice, medicines, show_frequent, updated_at)
+                 VALUES (@d, @dur, @fu, ARRAY(SELECT jsonb_array_elements_text(@c::jsonb)), ARRAY(SELECT jsonb_array_elements_text(@dx::jsonb)),
+                         ARRAY(SELECT jsonb_array_elements_text(@a::jsonb)), @m::jsonb, @sf, now())
+                 ON CONFLICT (doctor_id) DO UPDATE SET default_duration = EXCLUDED.default_duration, follow_up_days = EXCLUDED.follow_up_days,
+                   complaints = EXCLUDED.complaints, diagnoses = EXCLUDED.diagnoses, advice = EXCLUDED.advice, medicines = EXCLUDED.medicines,
+                   show_frequent = EXCLUDED.show_frequent, updated_at = now()`, row);
+    return prefsOf(t, req.user.doctor_id);
+  });
+  route('get', '/api/clinic/doctor-durations', STAFF_ROLES, 'Each of my clinic’s doctors’ usual appointment length (minutes), for booking.', async (req, t) => {
+    const rows = await t.all(`SELECT d.doctor_id, coalesce(p.default_duration, 15) AS minutes FROM doctor d LEFT JOIN doctor_preference p ON p.doctor_id = d.doctor_id
+                              WHERE d.clinic_id = @c`, { c: req.user.clinic_id });
+    return Object.fromEntries(rows.map((r) => [r.doctor_id, r.minutes]));
+  });
+
+  route('put', '/api/clinic/location', STAFF_ROLES, 'Clinic administrator: move the clinic’s pin on the map {lat, lng} (or clear it with nulls).', async (req, t) => {
+    const b = req.body || {};
+    const lat = b.lat === null || b.lat === '' ? null : Number(b.lat), lng = b.lng === null || b.lng === '' ? null : Number(b.lng);
+    if ((lat !== null && !Number.isFinite(lat)) || (lng !== null && !Number.isFinite(lng))) throw bad('Choose a place on the map', 'اختر مكانًا على الخريطة');
+    const r = (await t.get('SELECT maak_set_clinic_location(@lat, @lng) AS r', { lat, lng })).r;
+    if (r === 'bad') throw bad('Choose a place on the map', 'اختر مكانًا على الخريطة');
+    if (r !== 'ok') throw new HttpError(403, 'Only the clinic’s administrator can change this', { code: 'clinic_admin', ar: 'يغيّر هذا مسؤول العيادة فقط' });
+    return t.get('SELECT lat, lng FROM clinic WHERE clinic_id = @c', { c: req.user.clinic_id });
   });
 
   route('post', '/api/clinic/staff', STAFF_ROLES, 'Clinic administrator: add a doctor or front-desk login {role, name, email, specialty_id, syndicate_no}. The password is shown once.', async (req, t) => {

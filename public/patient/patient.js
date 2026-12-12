@@ -193,8 +193,18 @@ async function viewRecord() {
   document.title = `${t('p.tab.record')} — Ma'ak`;
   const r = await api('GET', '/api/me/record');
   const receipts = await api('GET', '/api/me/receipts').catch(() => []);
-  const F = new URLSearchParams(location.hash.split('?')[1] || '').get('f') || '';
+  const Q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const F = Q.get('f') || '';
+  const S = Q.get('s') || '';
   const where = (v) => `${pick(v.clinic_name, v.clinic_name_ar)}${place(v) ? ` · ${place(v)}` : ''}`;
+  // Two filters that combine: what kind of entry (type) and which specialty saw me (doctor's specialty).
+  const specKey = (v) => String(v.doctor_specialty_id || v.doctor_specialty || 'other');
+  const specs = [];
+  for (const v of r.visits) { const k = specKey(v); const x = specs.find((s) => s.k === k); if (x) x.n++; else specs.push({ k, n: 1, label: pick(v.doctor_specialty || t('p.spec.other'), v.doctor_specialty_ar || v.doctor_specialty || t('p.spec.other')) }); }
+  specs.sort((a, b) => b.n - a.n || a.label.localeCompare(b.label));
+  const href = (f, s) => { const q = new URLSearchParams(); if (f) q.set('f', f); if (s) q.set('s', s); const x = q.toString(); return `#/record${x ? `?${x}` : ''}`; };
+  const allVisits = r.visits;
+  r.visits = S ? allVisits.filter((v) => specKey(v) === S) : allVisits;
   const orders = r.visits.flatMap((v) => (v.orders || []).map((o) => ({ ...o, v })));
   const groupOf = (code) => (code === 'ecg' || code === 'echo' ? 'heart' : code);
   const items = {
@@ -225,8 +235,8 @@ async function viewRecord() {
     ${vitalsP(v.vitals)}
     ${v.treatment_plan ? html`<p style="margin-top:.4rem"><b>${t('c.plan')}:</b> ${v.treatment_plan}</p>` : ''}
     ${(v.prescriptions.length || (v.orders || []).length) ? html`<p class="chips" style="margin-top:.6rem">
-      ${v.prescriptions.length ? html`<a class="tchip t-rx" href="#/record?f=rx">${typeIcon('rx')}${t('p.n.rx', { n: v.prescriptions.length })}</a>` : ''}
-      ${(v.orders || []).map((o) => html`<a class="tchip t-${typeKey(o.type_code)}" href="#/record?f=${groupOf(o.type_code)}">${typeIcon(o.type_code)}${o.name}</a>`)}</p>` : ''}
+      ${v.prescriptions.length ? html`<a class="tchip t-rx" href="${href('rx', S)}">${typeIcon('rx')}${t('p.n.rx', { n: v.prescriptions.length })}</a>` : ''}
+      ${(v.orders || []).map((o) => html`<a class="tchip t-${typeKey(o.type_code)}" href="${href(groupOf(o.type_code), S)}">${typeIcon(o.type_code)}${o.name}</a>`)}</p>` : ''}
     ${(v.referrals || []).map((x) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(x.specialty, x.specialty_ar)} — ${x.reason}</p>`)}
     ${v.follow_up_due ? html`<p class="small" style="margin-top:.6rem"><b>${t('c.followup')}:</b> ${fmtDate(v.follow_up_due)}</p>` : ''}
   </article>`;
@@ -238,15 +248,24 @@ async function viewRecord() {
     <button type="button" class="btn small" data-print="${v.visit_id}" style="margin-top:.6rem">${icon.print}${t('rx.print')}</button></article>`;
   view().innerHTML = html`
     <h1 class="sr-only">${t('p.tab.record')}</h1>
-    <nav class="chips rec-filter" aria-label="${t('filter.h')}">
-      <a href="#/record" ${!F ? raw('aria-current="true"') : ''}>${icon.file}${t('filter.everything')}</a>
-      ${REC_TYPES.map(([k, code]) => html`<a class="t-${typeKey(code)}" href="#/record?f=${k}" ${F === k ? raw('aria-current="true"') : ''}>${typeIcon(code)}${t(`p.g.${k}`)} <span class="count">${count(k)}</span></a>`)}
+    <div class="rec-filters">
+    <nav class="chips rec-filter" aria-label="${t('p.filter.type')}">
+      <span class="filter-lbl small muted" aria-hidden="true">${t('p.filter.type')}</span>
+      <a href="${href('', S)}" ${!F ? raw('aria-current="true"') : ''}>${icon.file}${t('filter.everything')}</a>
+      ${REC_TYPES.map(([k, code]) => html`<a class="t-${typeKey(code)}" href="${href(k, S)}" ${F === k ? raw('aria-current="true"') : ''}>${typeIcon(code)}${t(`p.g.${k}`)} <span class="count">${count(k)}</span></a>`)}
     </nav>
+    ${specs.length > 1 || S ? html`<nav class="chips rec-filter spec-filter" aria-label="${t('p.filter.spec')}">
+      <span class="filter-lbl small muted" aria-hidden="true">${t('p.filter.spec')}</span>
+      <a href="${href(F, '')}" ${!S ? raw('aria-current="true"') : ''}>${icon.users}${t('p.spec.all')} <span class="count">${allVisits.length}</span></a>
+      ${specs.map((x) => html`<a href="${href(F, x.k)}" ${S === x.k ? raw('aria-current="true"') : ''}>${x.label} <span class="count">${x.n}</span></a>`)}
+    </nav>` : ''}
+    ${S || F ? html`<p class="small filter-now" role="status">${t('p.filter.now', { what: [F ? t(`p.g.${F}`) : '', S ? (specs.find((x) => x.k === S) || {}).label || '' : ''].filter(Boolean).join(' · ') })} <a href="#/record">${t('p.filter.clear')}</a></p>` : ''}
+    </div>
     ${groups.map(([k, code]) => html`<section aria-labelledby="g-${k}">
       <div class="group-h t-${typeKey(code)}">${typeMark(code)}<h2 id="g-${k}">${t(`p.g.${k}`)}</h2><span class="count">${t('count.n', { n: count(k) })}</span></div>
       ${!count(k) ? html`<p class="card muted">${t('p.g.none')}</p>`
-    : k === 'visits' ? items.visits.map(visitCard)
-      : k === 'rx' ? items.rx.map(rxCard)
+    : k === 'visits' ? html`<div class="rec-grid">${items.visits.map(visitCard)}</div>`
+      : k === 'rx' ? html`<div class="rec-grid">${items.rx.map(rxCard)}</div>`
         : html`<div class="card">${items[k].map(orderCard)}</div>`}
     </section>`)}
     ${!groups.length ? html`<p class="card muted">${t('p.visits.none')}</p>` : ''}

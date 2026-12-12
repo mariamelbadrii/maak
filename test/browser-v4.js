@@ -78,7 +78,7 @@ function watch(page, who) {
   await axe(ap, 'patient record with orders');
   await iconCheck(ap, 'patient record');
   // Round three §2: the record starts at the record; identity is one tap away behind a real button.
-  check(await ap.evaluate(() => { const v = document.querySelector('#view'); const first = [...v.children].find((e) => !e.classList.contains('sr-only')); return !!first && first.classList.contains('rec-filter'); }), 'record does not start with the filter chips');
+  check(await ap.evaluate(() => { const v = document.querySelector('#view'); const first = [...v.children].find((e) => !e.classList.contains('sr-only')); return !!first && (first.classList.contains('rec-filter') || first.classList.contains('rec-filters')); }), 'record does not start with the filter chips');
   check(await ap.$eval('#who-btn', (b) => b.tagName === 'BUTTON' && /open profile/.test(b.getAttribute('aria-label'))), 'header name is not a labelled button');
   await ap.focus('#who-btn'); await ap.keyboard.press('Enter'); await ap.waitForFunction(() => location.hash === '#/profile');
   await ap.waitForTimeout(600);
@@ -171,7 +171,7 @@ function watch(page, who) {
   await signIn(tp, 'doctor', 'dr.tamer@nile-clinic.example');
   await tp.goto(B + '/clinic/#/consult/28'); await tp.waitForSelector('#oc-q');
   check((await tp.textContent('#ord-cat')).includes('Common in Dermatology') && (await tp.textContent('#ord-cat')).includes('Patch test'), 'dermatologist catalogue');
-  check((await tp.textContent('details.card summary')).includes('Dermatology consultation'), 'dermatologist template');
+  check((await tp.textContent('details.card:not(.shortcuts) summary')).includes('Dermatology consultation'), 'dermatologist template');
   await tp.click('.ord-cat-g button'); await tp.fill('#oc-q', 'echo'); await tp.waitForTimeout(700); await tp.keyboard.press('ArrowDown'); await tp.keyboard.press('Enter');
   check((await tp.$$eval('.order-row [name=name]', (x) => x.map((i) => i.value))).includes('Echocardiogram'), 'a dermatologist can still order an echo');
   await axe(tp, 'dermatologist consultation with order catalogue');

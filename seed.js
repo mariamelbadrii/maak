@@ -22,6 +22,7 @@ const { hashPassword } = require('./auth');
 const { SPECIALTIES, ORDER_TYPES, TEMPLATES } = require('./seed-reference');
 const { loadReference, loadCatalogue } = require('./reference-clinical');
 const { growDemo } = require('./seed-demo');
+const { topUpSeason, MARK: SEASON_MARK } = require('./seed-season');
 
 // Synthetic images drawn by scripts/make-demo-media.js and committed (Render's disk is wiped on each deploy).
 const media = (f) => fs.readFileSync(path.join(__dirname, 'seed', 'media', f));
@@ -486,6 +487,11 @@ async function seed(db) {
     // The audit trail starts empty: loading demo data is not an edit anyone made.
     await t.run('TRUNCATE audit_event RESTART IDENTITY');
   });
+  // December 2026: the season top-up (new specialties and doctors, December consultations, bookings to
+  // mid-January). On a running site it is applied on start, once, without a reset (server.js).
+  await db.run('DELETE FROM maak_meta WHERE key = @k', { k: SEASON_MARK });
+  await topUpSeason(db, { force: true });
+  await db.run('TRUNCATE audit_event RESTART IDENTITY');
 }
 
 module.exports = { seed, STAFF, PATIENTS, PASSWORD };
