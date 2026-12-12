@@ -130,3 +130,16 @@ ul.plain li:last-child { border-bottom: 0; }
 .loc-find input { flex: 1 1 14rem; min-width: 0; }
 section.card h2 svg { width: 1.15rem; height: 1.15rem; color: var(--primary); vertical-align: -2px; margin-inline-end: .35rem; }
 @media (max-width: 40em) { .loc-map { height: 16rem; } }
+
+/* My profile */
+.me-head { display: flex; align-items: center; gap: var(--sp-3); }
+.me-head .initials { display: inline-grid; place-items: center; width: 3.25rem; height: 3.25rem; flex: none; border-radius: 50%; background: var(--sage); color: var(--primary-ink); font-weight: 700; font-size: 1.15rem; }
+.me-head h2 { margin: 0; }
+.me-card .kv { margin-top: 0; }
+
+/* A chip wrote here: a short highlight so the doctor sees the words land */
+@keyframes landed { from { background-color: var(--sage); box-shadow: 0 0 0 3px var(--sage-line); } }
+.landed { animation: landed .6s ease-out; }
+@media (prefers-reduced-motion: reduce) { .landed { animation: none; } }
+.chip-where { min-height: 1.3em; margin-top: .5rem; color: var(--primary-ink); font-weight: 600; }
+.chip-where:empty { margin: 0; min-height: 0; }

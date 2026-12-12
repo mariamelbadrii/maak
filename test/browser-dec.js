@@ -72,6 +72,17 @@ async function signIn(page, role, email) {
   await dm.selectOption('#pr-dur', '20'); await dm.selectOption('#pr-fu', '10');
   await dm.click('#prf button[type=submit]'); await dm.waitForTimeout(500);
   await dm.goto(B + '/clinic/#/consult/3'); await dm.waitForSelector('.shortcuts');
+  // 17 Dec fixes §3–4: shortcuts start closed; a chip says where its words went and brings the field into view.
+  check(!(await dm.$eval('.shortcuts', (n) => n.open)), 'my shortcuts start closed');
+  check(/specialty/i.test(await dm.textContent('details.card:not(.shortcuts) .hint')) && /your own/i.test(await dm.textContent('.shortcuts .hint')), 'the two panels say how they differ');
+  await dm.click('details.card:not(.shortcuts) [data-tpl=complaint]'); await dm.waitForTimeout(700);
+  check((await dm.textContent('details.card:not(.shortcuts) .chip-where')).includes('Presenting complaint'), 'a template chip says where it wrote');
+  check(await dm.evaluate(() => { const b = document.querySelector('#c-complaint').getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; }), 'the field it wrote into is on screen');
+  await dm.click('.shortcuts summary');
+  await dm.click('.shortcuts [data-rxfav="0"]');
+  check((await dm.textContent('.shortcuts .chip-where')).includes('Prescription'), 'a medicine chip says where it went');
+  await dm.reload(); await dm.waitForSelector('.shortcuts');
+  check(await dm.$eval('.shortcuts', (n) => n.open), 'an opened shortcuts panel stays open for that doctor');
   await dm.click('.shortcuts [data-rxfav="0"]');
   check(!!(await dm.$eval('.rx-row [name=drug]', (n) => n.value)), 'a favourite medicine fills a prescription line');
   check(!!(await dm.$('[data-fu="10"]')), 'my usual follow-up is offered');
@@ -82,6 +93,37 @@ async function signIn(page, role, email) {
   await desk.goto(B + '/clinic/#/today'); await desk.waitForSelector('#main h1');
   const bookBtn = await desk.$('#book'); if (bookBtn) { await bookBtn.click(); await desk.waitForSelector('#bdur'); await desk.selectOption('#bd', '1'); await desk.waitForTimeout(600);
     check(await desk.inputValue('#bdur') === '20', 'booking with Dr Mona starts at her 20 minutes'); }
+
+  // 17 Dec fixes §5: the paper-results tray can be searched and starts on what is still waiting
+  await desk.keyboard.press('Escape'); await desk.goto(B + '/clinic/#/results'); await desk.reload(); await desk.waitForSelector('#dk-q');
+  const rowsShown = () => desk.$$eval('tbody tr[data-find]', (r) => r.filter((x) => !x.hidden).length);
+  const waitingN = await rowsShown();
+  check(waitingN > 0 && await desk.$$eval('tbody tr[data-find]:not([hidden])', (r) => r.every((x) => x.dataset.wait === '1')), 'results tray starts on waiting for result');
+  await desk.click('[data-dk=all]'); check(await rowsShown() > waitingN, 'All shows the filed results too');
+  const someone = await desk.$eval('tbody tr[data-find]', (r) => r.querySelector('bdi').textContent.trim());
+  await desk.fill('#dk-q', someone.split(' ')[0]);
+  check(await desk.$$eval('tbody tr[data-find]:not([hidden])', (r, q) => r.length > 0 && r.every((x) => x.dataset.find.includes(q.toLowerCase())), someone.split(' ')[0]), 'search by name');
+  await desk.fill('#dk-q', 'MK-0000'); check(await rowsShown() > 0, 'search by record number');
+  await desk.fill('#dk-q', 'zzzz'); check(await rowsShown() === 0 && await desk.isVisible('#dk-empty'), 'no match says so');
+  await axe(desk, 'paper results with search');
+
+  // 17 Dec fixes §6: the doctor's view of a record filters by specialty, like the patient's own screen
+  await dm.goto(B + '/clinic/#/patient/1'); await dm.waitForSelector('.spec-filter');
+  const allCards = (await dm.$$('#hist-body .visit')).length;
+  await dm.click('.spec-filter [data-spec]:not([data-spec=""])'); await dm.waitForTimeout(300);
+  const narrowed = (await dm.$$('#hist-body .visit')).length;
+  check(narrowed > 0 && narrowed < allCards, 'specialty chip narrows the doctor’s history');
+  await dm.click('.spec-filter [data-spec=""]'); await dm.waitForTimeout(300);
+  check((await dm.$$('#hist-body .visit')).length === allCards, 'all specialties brings everything back');
+  await axe(dm, 'doctor record with specialty filter');
+
+  // 17 Dec fixes §2: My profile shows the account
+  await dm.goto(B + '/clinic/#/me'); await dm.waitForSelector('#me-pw');
+  const prof = await dm.textContent('.me-card');
+  check(prof.includes('Mona') && prof.includes('Nile Family Clinic') && prof.includes('dr.mona@nile-clinic.example') && prof.includes('Clinic administrator'), 'my profile shows name, clinic, email and admin flag');
+  await dm.click('#me-pw'); check(await dm.isVisible('dialog[open]'), 'change password opens from my profile');
+  await dm.keyboard.press('Escape');
+  await axe(dm, 'my profile');
 
   // ---- the clinic's pin
   await dm.goto(B + '/clinic/#/clinic'); await dm.waitForSelector('#loc-map .leaflet-marker-icon', { timeout: 10000 }).catch(() => {});

@@ -176,7 +176,7 @@ function watch(page, who) {
   check((await tp.$$eval('.order-row [name=name]', (x) => x.map((i) => i.value))).includes('Echocardiogram'), 'a dermatologist can still order an echo');
   await axe(tp, 'dermatologist consultation with order catalogue');
   await tc.close();
-  await mp.click('[data-tpl=complaint]'); await mp.fill('#vt-sys', '130'); await mp.fill('#vt-dia', '85');
+  await mp.click('details.card:not(.shortcuts) [data-tpl=complaint]'); await mp.fill('#vt-sys', '130'); await mp.fill('#vt-dia', '85');
   await mp.click('#ord-add'); await mp.fill('.order-row [name=name]', 'Fasting blood sugar');
   await mp.fill('#c-dx', 'Upper respiratory tract infection'); await mp.fill('#c-sum', 'Viral URTI. Fluids and rest.');
   await axe(mp, 'consultation with template, vitals, orders');

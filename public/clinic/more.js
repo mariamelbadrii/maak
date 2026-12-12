@@ -5,7 +5,7 @@
 import {
   t, lang, pick, api, html, raw, $, $$, ymd, addDays, fmtDate, fmtLong, fmtTime, fmtStamp, nameHtml, toast, msg, tag,
   openDialog, confirmDialog, showError, formData, icon, mediaThumbs, wireMedia, attachButton, wireAttach, money,
-  typeKey, typeChip, typeMark, typeIcon, picker , authoriseResetDialog } from '/shared.js';
+  typeKey, typeChip, typeMark, typeIcon, picker , authoriseResetDialog, changePasswordDialog } from '/shared.js';
 
 let C; // context from clinic.js: { main, me, route, setTitle, isDoctor, isAdmin, myName }
 export function init(ctx) { C = ctx; }
@@ -81,17 +81,33 @@ export const vitalsLine = (v) => (v ? html`<div class="vitals small" aria-label=
 export const referralLines = (refs) => (refs && refs.length ? refs.map((r) => html`<p class="small" style="margin-top:.5rem"><b>${t('ref.h')}:</b> ${pick(r.specialty, r.specialty_ar)} — ${r.reason}</p>`) : '');
 
 // ================================================================ tests & imaging on the patient record (US-6.5, US-2.4)
-export async function recordPanel(el, patientId, types) {
+export async function recordPanel(el, patientId, types, keep = null) {
   const r = await api('GET', `/api/clinic/patients/${patientId}/record${types ? `?types=${types}` : ''}`);
+  // keep: the visits the specialty filter leaves on screen (null = all). It only hides; it never widens the request.
+  if (keep) r.groups = r.groups.map((g) => ({ ...g, orders: g.orders.filter((o) => keep.has(o.visit_id)) })).filter((g) => g.orders.length);
   el.innerHTML = r.groups.length ? html`${r.groups.map((g) => html`<section class="card" style="margin-bottom:1rem" aria-labelledby="g-${g.type_code}">
     <div class="group-h t-${typeKey(g.type_code)}">${typeMark(g.type_code)}<h3 id="g-${g.type_code}">${pick(g.label, g.label_ar)}</h3><span class="count">${t('count.n', { n: g.orders.length })}</span></div>
     ${g.orders.map((o) => html`<div><p class="small muted" style="margin-top:.6rem">${fmtDate(o.performed_on || o.ordered_on)} · ${pick(o.clinic_name, o.clinic_name_ar)} · ${o.doctor_name}
       ${o.shared ? tag('shared', t('shared.short'), icon.share) : ''}</p>${orderBlock(o, { own: !o.shared })}</div>`)}
   </section>`)}`.s : html`<div class="card empty">${t('rec.none')}</div>`.s;
-  wireOrders(el, r.groups.flatMap((g) => g.orders), () => recordPanel(el, patientId, types));
+  wireOrders(el, r.groups.flatMap((g) => g.orders), () => recordPanel(el, patientId, types, keep));
 }
 
 // ================================================================ consultation extras (template, vitals, orders, referral, fee)
+// "My shortcuts" starts closed (it would push the form below the fold); each doctor's choice is remembered.
+const scKey = () => `maak.sc.open.${ME().user.user_id}`;
+const scOpen = () => { try { return localStorage.getItem(scKey()) === '1'; } catch { return false; } };
+// A chip wrote into a field: bring the field into view, flash it, and say where the text went (one line, replaced each tap).
+export function landed(chip, el, where) {
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+  if (!calm) { el.classList.remove('landed'); void el.offsetWidth; el.classList.add('landed'); setTimeout(() => el.classList.remove('landed'), 650); }
+  const line = chip.closest('details')?.querySelector('.chip-where');
+  if (line) line.textContent = t('sc.where', { field: where });
+  else toast(t('sc.where', { field: where }));
+}
+const fieldName = (el) => { const l = el.id && document.querySelector(`label[for="${el.id}"]`); return l ? (l.firstChild && l.firstChild.nodeType === 3 ? l.firstChild.textContent : l.textContent).trim() : ''; };
+
 export async function consultExtras(v) {
   const [tpl, pr] = await Promise.all([api('GET', '/api/templates').catch(() => null), api('GET', '/api/clinic/me/preferences').catch(() => null)]);
   // My shortcuts: what I chose on my preferences page, then (if I allow it) what I use most, without repeats.
@@ -115,7 +131,7 @@ export async function consultExtras(v) {
   const opts = (f) => (pick(f.options, f.options_ar) || '').split('\n').filter(Boolean);
   return {
     meds, ords, followUpDays: P ? P.follow_up_days : null,
-    shortcuts: anyShortcut ? html`<details class="card shortcuts" open><summary><b>${t('sc.h')}</b></summary>
+    shortcuts: anyShortcut ? html`<details class="card shortcuts" id="sc-panel" ${scOpen() ? raw('open') : ''}><summary><b>${t('sc.h')}</b></summary>
       <p class="hint">${t('sc.hint')} <a href="#/prefs" class="sc-edit">${t('sc.edit.long')}</a></p>
       ${scRow(t('pref.complaints'), 'complaint', 'multi', sc.complaints)}
       ${scRow(t('pref.diagnoses'), 'diagnosis', 'pick', sc.diagnoses)}
@@ -124,12 +140,14 @@ export async function consultExtras(v) {
         <div class="tpl-pick">${meds.map((m, i) => html`<button type="button" class="btn small" data-rxfav="${i}">${icon.pill}${m.drug}${m.dose ? ` ${m.dose}` : ''}</button>`)}</div></div>` : ''}
       ${ords.length ? html`<div role="group" aria-label="${t('pref.orders')}" class="sc-row"><div class="small" style="font-weight:600">${t('pref.orders')} <span class="muted">→ ${t('ord.h')}</span></div>
         <div class="tpl-pick">${ords.map((o, i) => html`<button type="button" class="btn small" data-ordfav="${i}">${typeIcon(o.type_code)}${o.name}${o.body_site ? ` — ${o.body_site}` : ''}</button>`)}</div></div>` : ''}
+      <p class="small chip-where" role="status"></p>
     </details>` : '',
     template: tpl && tpl.fields.length ? html`<details class="card" open><summary><b>${t('tpl.h', { name: pick(tpl.name, tpl.name_ar) })}</b></summary>
       <p class="hint">${t('tpl.hint')}</p>
       ${tpl.fields.map((f) => html`<div role="group" aria-label="${pick(f.label, f.label_ar)}" style="margin-top:.6rem">
         <div class="small" style="font-weight:600">${pick(f.label, f.label_ar)} <span class="muted">→ ${t(`tpl.to.${f.target}`)}</span></div>
         <div class="tpl-pick">${opts(f).map((o) => html`<button type="button" class="btn small" data-tpl="${f.target}" data-kind="${f.kind}">${o}</button>`)}</div></div>`)}
+      <p class="small chip-where" role="status"></p>
     </details>` : '',
     vitals: html`<fieldset><legend>${t('vit.h')}</legend><div class="vitals-grid">
       <div class="field"><label for="vt-sys">${t('vit.sys')}</label><input id="vt-sys" name="vt_bp_systolic" type="number" inputmode="numeric" min="50" max="300" value="${vt.bp_systolic ?? ''}"></div>
@@ -223,8 +241,8 @@ export function wireConsultExtras(form, orders0, favOrders = []) {
   $$('[data-ordfav]', form).forEach((b) => {
     b.onclick = () => {
       const o = favOrders[Number(b.dataset.ordfav)]; if (!o) return;
-      addRow({ type_code: o.type_code, name: o.name, body_site: o.body_site || '' });
-      b.setAttribute('aria-pressed', 'true'); toast(t('tpl.added', { text: o.name }));
+      const row = addRow({ type_code: o.type_code, name: o.name, body_site: o.body_site || '' });
+      b.setAttribute('aria-pressed', 'true'); landed(b, row, t('ord.h'));
     };
   });
   // Template: a click writes the option into its field (pick = replace a matching line, multi = add).
@@ -237,9 +255,11 @@ export function wireConsultExtras(form, orders0, favOrders = []) {
       if (el.tagName === 'INPUT') el.value = b.dataset.kind === 'multi' && cur ? `${cur}; ${val}` : val;
       else el.value = cur ? `${cur}${cur.endsWith('.') ? '' : ';'} ${val}` : val;
       b.setAttribute('aria-pressed', 'true');
-      toast(t('tpl.added', { text: val }));
+      landed(b, el, fieldName(el));
     };
   });
+  const scp = $('#sc-panel', form);
+  if (scp) scp.addEventListener('toggle', () => { try { localStorage.setItem(scKey(), scp.open ? '1' : '0'); } catch { /* private window */ } });
 }
 export function readConsultExtras(form) {
   const f = formData(form);
@@ -451,16 +471,43 @@ export async function viewResults(q = new URLSearchParams()) {
 async function viewDesk() {
   C.setTitle(t('nav.paper'));
   const list = await api('GET', '/api/clinic/desk/orders');
+  // Find the patient at the desk: search by name (Arabic or English) or record number, among the rows already
+  // loaded; waiting-for-result first. Nothing new is fetched, so the desk still sees only what it saw before.
+  const waiting = list.filter((o) => !o.has_result).length;
   C.main().innerHTML = html`<div class="page-head"><div><h1>${t('nav.paper')}</h1><p class="sub">${t('sub.desk')}</p></div></div>
     <p class="muted">${t('desk.lead')}</p>
-    ${list.length ? html`<div class="table-wrap" style="margin-top:1rem"><table class="data">
+    ${list.length ? html`<div class="rec-filters" style="margin-top:1rem">
+      <div class="field" style="max-width:26rem;margin:0"><label for="dk-q">${t('desk.search')}</label><input id="dk-q" type="search" autocomplete="off" placeholder="${t('desk.search.ph')}"></div>
+      <div class="chips rec-filter" role="group" aria-label="${t('desk.show')}">
+        <button type="button" data-dk="waiting" aria-pressed="true">${icon.clock}${t('desk.waiting')} <span class="count">${waiting}</span></button>
+        <button type="button" data-dk="all" aria-pressed="false">${icon.file}${t('desk.all')} <span class="count">${list.length}</span></button></div>
+      <p class="small muted filter-now" id="dk-n" role="status"></p></div>
+    <div class="table-wrap"><table class="data">
       <thead><tr><th scope="col">${t('date')}</th><th scope="col">${t('patient')}</th><th scope="col">${t('ord.h')}</th><th scope="col">${t('status')}</th><th scope="col"><span class="sr-only">${t('actions')}</span></th></tr></thead>
-      <tbody>${list.map((o) => html`<tr><td>${fmtDate(o.ordered_on)}</td>
+      <tbody>${list.map((o) => html`<tr data-wait="${o.has_result ? '' : '1'}" data-find="${[o.patient_name, o.patient_name_ar, o.mrn].filter(Boolean).join(' ').toLowerCase()}"><td>${fmtDate(o.ordered_on)}</td>
         <td>${nameHtml(o.patient_name, o.patient_name_ar)}<div class="small muted ltr">${o.mrn}</div></td>
         <td>${pick(typeOf(o.type_code).label, typeOf(o.type_code).label_ar)}: <b>${o.name}</b> ${o.urgent ? tag('overdue', t('ord.urgent'), icon.alert) : ''}</td>
         <td>${o.has_result ? tag('final', t('ord.resulted'), icon.check) : tag('due', t('ord.waiting'), icon.clock)}${o.images ? html` <span class="small muted">${t('desk.images', { n: o.images })}</span>` : ''}</td>
-        <td>${attachButton(o.order_id, t('desk.attach'))}</td></tr>`)}</tbody></table></div>` : html`<div class="card empty">${t('desk.none')}</div>`}`.s;
+        <td>${attachButton(o.order_id, t('desk.attach'))}</td></tr>`)}</tbody></table></div>
+    <div class="card empty" id="dk-empty" hidden>${t('desk.nomatch')}</div>` : html`<div class="card empty">${t('desk.none')}</div>`}`.s;
   wireAttach(C.main(), () => C.route());
+  if (!list.length) return;
+  let mode = 'waiting';
+  // Arabic search forgives the usual spelling variants (hamza forms, taa marbuta, alif maqsura, diacritics).
+  const fold = (x) => x.toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+  const apply = () => {
+    const q = fold($('#dk-q').value.trim());
+    let n = 0;
+    for (const tr of $$('tbody tr[data-find]', C.main())) {
+      const show = (mode === 'all' || tr.dataset.wait) && (!q || fold(tr.dataset.find).includes(q));
+      tr.hidden = !show; if (show) n++;
+    }
+    $('#dk-empty').hidden = n > 0;
+    $('#dk-n').textContent = t('desk.shown', { n, total: list.length });
+  };
+  $$('[data-dk]', C.main()).forEach((b) => { b.onclick = () => { mode = b.dataset.dk; $$('[data-dk]', C.main()).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); apply(); }; });
+  $('#dk-q').oninput = apply;
+  apply();
 }
 
 // ================================================================ fees and receipts (US-8.1, US-8.2, US-8.3)
@@ -753,14 +800,32 @@ function locationPicker(c) {
 export async function viewMe() {
   C.setTitle(t('set.me'));
   const s = await api('GET', '/api/clinic/settings');
+  const u = ME().user;
+  const doc = u.doctor_id ? ((ME().clinic && ME().clinic.doctors) || []).find((d) => d.doctor_id === u.doctor_id) : null;
+  const nameEn = doc ? doc.name : u.display_name, nameAr = doc ? doc.name_ar : null;
+  const w = String(nameEn || '').replace(/^(dr\.?|د\.)\s*/i, '').split(/\s+/).filter(Boolean);
+  const ini = ((w[0] || '?')[0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase();
+  const syn = (s.me && s.me.syndicate_no) || (doc && doc.syndicate_no);
+  // Only what the account really holds: a missing value leaves its row out.
+  const rows = [
+    [t('me.clinic'), s.clinic ? html`<bdi>${pick(s.clinic.name, s.clinic.name_ar)}</bdi>` : ''],
+    [t('ad.role'), html`${t(`role.${u.role}`)}${C.isAdmin() ? html` ${tag('active', t('staff.admin'))}` : ''}`],
+    [t('staff.syndicate'), syn ? html`<span class="ltr">${syn}</span>` : ''],
+    [t('email'), u.email ? html`<span class="ltr">${u.email}</span>` : ''],
+  ].filter((r) => r[1]);
   C.main().innerHTML = html`<div class="page-head"><div><h1>${t('set.me')}</h1><p class="sub">${t('sub.me')}</p></div></div>
-    <section class="card stack" style="max-width:40rem">
-      ${C.isDoctor() ? html`<form id="mef" class="stack"><div class="field"><label for="me-spec">${t('set.myspec')}</label><select id="me-spec" name="specialty_id">${specOptions(s.me && s.me.specialty_id)}</select></div>
+    <section class="card stack me-card" style="max-width:40rem" aria-labelledby="me-name">
+      <div class="me-head"><span class="initials" aria-hidden="true">${ini}</span>
+        <div><h2 id="me-name">${nameHtml(nameEn, nameAr)}</h2>${doc && doc.specialty_id ? html`<p class="small muted">${specLabel(doc.specialty_id)}</p>` : ''}</div></div>
+      <dl class="kv">${rows.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
+      <div class="row"><button class="btn" type="button" id="me-pw">${icon.key || ''}${t('pw.change')}</button>
+        ${C.isDoctor() ? html`<a class="btn" href="#/prefs">${icon.settings}${t('nav.prefs')}</a>` : ''}</div>
+    </section>
+    ${C.isDoctor() ? html`<section class="card stack" style="max-width:40rem;margin-top:var(--sp-4)" aria-labelledby="me-spec-h">
+      <form id="mef" class="stack"><div class="field"><label for="me-spec" id="me-spec-h">${t('set.myspec')}</label><select id="me-spec" name="specialty_id">${specOptions(s.me && s.me.specialty_id)}</select></div>
         <p class="hint">${t('set.myspec.hint')}</p>
-        <div><button class="btn primary" type="submit">${t('save')}</button></div></form>` : ''}
-      <p class="small muted">${t('me.role', { role: t(`role.${ME().user.role}`) })}${C.isAdmin() ? ` · ${t('staff.admin')}` : ''}</p>
-      ${C.isDoctor() ? html`<p><a class="btn" href="#/prefs">${icon.settings}${t('nav.prefs')}</a></p>` : ''}
-    </section>`.s;
+        <div><button class="btn primary" type="submit">${t('save')}</button></div></form></section>` : ''}`.s;
+  $('#me-pw').onclick = () => changePasswordDialog();
   // A new specialty shows everywhere at once: the side bar and account menu are drawn again from the
   // fresh account, and the template, order list and patients' clinic search read it from the server.
   if ($('#mef')) $('#mef').onsubmit = async (ev) => {

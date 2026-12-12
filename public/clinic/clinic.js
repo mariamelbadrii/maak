@@ -523,6 +523,14 @@ async function viewPatient(id) {
   const shared = !r.access.own;
   const prof = r.profile || {};
   const nextAppt = r.appointments.filter((a) => a.status === 'booked' && a.starts_at >= `${ymd()} 00:00`).sort((x, y) => x.starts_at.localeCompare(y.starts_at))[0];
+  // Which specialty saw the patient: the same chips as the patient's own record screen. Presentational only:
+  // it narrows what is already on screen and never asks the server for more.
+  const specKey = (v) => String(v.doctor_specialty_id || v.doctor_specialty || 'other');
+  const specs = [];
+  for (const v of r.visits || []) { const k = specKey(v); const x = specs.find((s) => s.k === k); if (x) x.n++; else specs.push({ k, n: 1, label: pick(v.doctor_specialty || t('p.spec.other'), v.doctor_specialty_ar || v.doctor_specialty || t('p.spec.other')) }); }
+  specs.sort((a, b) => b.n - a.n || a.label.localeCompare(b.label));
+  let S = '';
+  const visitsHtml = () => { const list = (r.visits || []).filter((v) => !S || specKey(v) === S); return html`${list.length ? list.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}`; };
   main().innerHTML = html`
     <div class="page-head patient-head">
       <div>
@@ -547,9 +555,14 @@ async function viewPatient(id) {
           <label><input type="radio" name="hf" value="all"> ${icon.file}${t('filter.alltests')}</label>
           ${ME.lists.order_types.map((o) => html`<label class="t-${typeKey(o.code)}"><input type="radio" name="hf" value="${o.code}"> ${typeIcon(o.code)}${pick(o.label, o.label_ar)}</label>`)}
         </div>` : ''}
+        ${r.visits && specs.length > 1 ? html`<nav class="chips rec-filter spec-filter" aria-label="${t('p.filter.spec')}" style="margin-bottom:.8rem">
+          <span class="filter-lbl small muted" aria-hidden="true">${t('p.filter.spec')}</span>
+          <button type="button" data-spec="" aria-pressed="true">${icon.users}${t('p.spec.all')} <span class="count">${r.visits.length}</span></button>
+          ${specs.map((x) => html`<button type="button" data-spec="${x.k}" aria-pressed="false">${x.label} <span class="count">${x.n}</span></button>`)}
+        </nav>` : ''}
         <div id="hist-body">${r.visits === null ? html`<div class="card desk-note" role="note">${typeMark('visit', icon.lock)}<div><b>${t('history.desk')}</b>
           <p class="small muted" style="margin-top:.3rem">${t('history.desk.why')}</p><p class="small" style="margin-top:.3rem">${t('history.desk.can')} <a href="#/results">${t('nav.paper')}</a></p></div></div>`
-    : r.visits.length ? r.visits.map((v) => visitCard(v)) : html`<div class="card empty">${t('history.none')}</div>`}</div>
+    : visitsHtml()}</div>
       </section>
       <aside aria-label="${t('patient.side')}">
         <section class="card" aria-labelledby="prof-h">
@@ -578,16 +591,20 @@ async function viewPatient(id) {
       </aside>
     </div>`.s;
 
-  const histHtml = $('#hist-body').innerHTML;
   const refresh = () => route();
   const allOrders = (r.visits || []).flatMap((v) => v.orders || []);
   if (r.visits) moreViews.wireOrders($('#hist-body'), allOrders, refresh);
-  $$('[name=hf]').forEach((x) => { x.onchange = async () => {
+  // The type filter and the specialty filter combine, as on the patient's screen.
+  const showHistory = async () => {
     const el = $('#hist-body');
-    if (!x.value) { el.innerHTML = histHtml; moreViews.wireOrders(el, allOrders, refresh); wirePrint(); return; }
+    const type = ($('[name=hf]:checked') || {}).value || '';
+    if (!type) { el.innerHTML = visitsHtml().s; moreViews.wireOrders(el, allOrders.filter((o) => !S || (r.visits.find((v) => v.visit_id === o.visit_id) && specKey(r.visits.find((v) => v.visit_id === o.visit_id)) === S)), refresh); wirePrint(); return; }
     el.innerHTML = html`<p class="muted">…</p>`.s;
-    try { await moreViews.recordPanel(el, p.patient_id, x.value === 'all' ? '' : x.value); } catch (e) { el.innerHTML = msg('error', e.message).s; }
-  }; });
+    const keep = S ? new Set(r.visits.filter((v) => specKey(v) === S).map((v) => v.visit_id)) : null;
+    try { await moreViews.recordPanel(el, p.patient_id, type === 'all' ? '' : type, keep); } catch (e) { el.innerHTML = msg('error', e.message).s; }
+  };
+  $$('[name=hf]').forEach((x) => { x.onchange = showHistory; });
+  $$('[data-spec]').forEach((b) => { b.onclick = () => { S = b.dataset.spec; $$('[data-spec]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); showHistory(); }; });
   if ($('#p-book')) $('#p-book').onclick = () => bookDialog({ patient: { patient_id: p.patient_id, name: p.name, name_ar: p.name_ar, mrn: p.mrn } });
   if ($('#prof-edit')) $('#prof-edit').onclick = () => editProfile(p, prof);
   wireCoded(p);
@@ -889,8 +906,8 @@ async function viewConsult({ patientId, appointmentId, visitId }) {
       if (blank) blank.remove();
       const row = addRow({ drug: m.drug, dose: m.dose, route: m.route, frequency: m.frequency, duration: m.duration, instructions: m.instructions });
       b.setAttribute('aria-pressed', 'true');
-      toast(t('tpl.added', { text: m.drug }));
-      row.querySelector('[name=dose]').focus();
+      row.querySelector('[name=dose]').focus({ preventScroll: true });
+      more.landed(b, row, t('rx.h'));
     };
   });
   $$('[data-fu]').forEach((b) => { b.onclick = () => { $('#c-fu').value = addDays($('#c-date').value || ymd(), Number(b.dataset.fu)); }; });

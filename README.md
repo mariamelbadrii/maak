@@ -48,7 +48,7 @@ Every account uses the password **`Maak#2026`**. The sign-in pages also list the
 
 Everyone signs in at **`/signin/`**: choose **Sign in as Patient, Front desk or Doctor**, then enter an email and password. The server checks that the account really has the chosen role and refuses it otherwise. There is no public registration and no role switcher after sign-in. Your role, clinic and patient record come from your account in the database.
 
-**Passwords.** Any signed-in user can **Change password** (needs the current password, at least 8 characters; their other devices are signed out). **Forgot password?** on the sign-in page explains the reset path: a patient asks the front desk, who checks their identity and issues a new temporary password (*Patients → Reset app login*); staff ask the clinic administrator. Ma'ak deliberately sends no reset emails or email PINs: a medical-record account is reset only after the clinic verifies the person, and sending real email would need a paid or keyed mail service (the demo addresses are fictional `.example` domains).
+**Passwords.** Any signed-in user can **Change password** (needs the current password, at least 8 characters; their other devices are signed out). **Every account resets its own password.** *Forgot password?* on the sign-in page works the same for a patient, a doctor and the front desk: the account holder asks for a reset of their own account and receives a single-use link that expires after 30 minutes. The recovery email is **simulated on screen**, labelled as such, because the demonstration addresses are fictional `.example` domains and real email would need a paid or keyed mail service. Someone who can no longer use their email gets a reference number to read to an administrator; the administrator authorises that exceptional reset by reference number, **without ever seeing or setting the password**, and the account holder then sets it themselves. No member of staff can set another person's password: not the front desk, not the clinic administrator, not the platform administrator.
 
 ## How a clinic or hospital joins
 
@@ -89,7 +89,7 @@ There is no instant public sign-up: Ma'ak holds medical records, so a facility j
   - The clinic administrator adds staff logins and sets the clinic's specialty and fees. The specialty comes from a controlled list, also used for doctors and referrals.
   - A patient can find clinics by specialty.
   - A patient can download their record as a PDF, through the browser's "Save as PDF".
-  - Anyone can reset a forgotten password by email.
+  - Anyone can reset a forgotten password by email (simulated on screen in the demonstration).
   - The platform admin sees an append-only audit trail of changes.
 - **US-5.4 (no code needed).** *As a patient, when a clinic asks to see my record, I want to approve or reject that request myself, so that no clinic sees my history without my say.* A clinic that enters a valid code creates only a pending request. It sees nothing until the patient approves in the app (`maak_decide_request`, which only that patient can run). The patient can revoke at any time.
 - **Operations in the data model.** An operation is a `clinic_order` with `type_code = 'operation'` and a `performed_on` date. It is not a separate table.

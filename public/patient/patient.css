@@ -68,10 +68,6 @@ h2 svg, h4 svg { width: 1.15rem; height: 1.15rem; color: var(--primary); }
 .who-top h2 { font-size: var(--text-lg); }
 .initials-lg { display: inline-grid; place-items: center; width: 3rem; height: 3rem; flex: none; border-radius: 50%; background: var(--sage); color: var(--primary-ink); font-weight: 700; font-size: var(--text-lg); }
 .who-kv { margin-top: var(--sp-4); }
-.rec-filter a { display: inline-flex; gap: var(--sp-1); align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: .3rem .75rem; min-height: 2.4rem; background: var(--card); color: var(--ink); text-decoration: none; }
-.rec-filter a svg { width: 1.05rem; height: 1.05rem; color: var(--tc, var(--primary)); }
-.rec-filter a[aria-current] { background: var(--ts, var(--sage)); border-color: var(--tc, var(--primary)); font-weight: 700; }
-.rec-filter .count { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 a.tchip { text-decoration: none; }
 #view .group-h { top: var(--head-h, 4rem); }
 
@@ -101,10 +97,6 @@ html { scroll-padding-top: 5rem; scroll-padding-bottom: 5rem; }
    Phone (default): one column, bottom tab bar.
    Tablet (48em+): a wider column; the cards sit two to a row.
    Desktop (64em+): the tabs become a side bar beside the content, the page uses the screen's width. */
-.rec-filters { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-3); }
-.rec-filters .rec-filter { margin-top: 0; align-items: center; }
-.filter-lbl { min-width: 4.5rem; font-weight: 600; }
-.filter-now { margin: 0; }
 .rec-grid { display: grid; gap: .7rem; grid-template-columns: minmax(0, 1fr); }
 .rec-grid > .card + .card { margin-top: 0; }
 

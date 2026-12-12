@@ -414,3 +414,13 @@ h1[tabindex="-1"]:focus, #main:focus, #view:focus { outline: none; }
 /* ---------- polish: free text keeps its own direction (English notes on an Arabic screen) but lines up with the page ---------- */
 html[dir=rtl] [dir=auto] { text-align: right; }
 html[dir=ltr] [dir=auto] { text-align: left; }
+
+/* ---------- filter chips (patient record, doctor's view of a record, front desk results tray) ---------- */
+.rec-filter a, .rec-filter button { display: inline-flex; gap: var(--sp-1); align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: .3rem .75rem; min-height: 2.4rem; background: var(--card); color: var(--ink); text-decoration: none; font: inherit; cursor: pointer; }
+.rec-filter a svg, .rec-filter button svg { width: 1.05rem; height: 1.05rem; color: var(--tc, var(--primary)); }
+.rec-filter a[aria-current], .rec-filter button[aria-pressed=true] { background: var(--ts, var(--sage)); border-color: var(--tc, var(--primary)); font-weight: 700; }
+.rec-filter .count { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.rec-filters { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.rec-filters .rec-filter { margin-top: 0; align-items: center; }
+.filter-lbl { min-width: 4.5rem; font-weight: 600; }
+.filter-now { margin: 0; }
